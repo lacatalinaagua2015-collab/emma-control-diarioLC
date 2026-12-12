@@ -207,6 +207,19 @@ const coincideFijo=(desc,nombreFijo)=>{
   const a=(desc||'').toLowerCase().trim(),b=(nombreFijo||'').toLowerCase().trim();
   return!!a&&!!b&&(a.includes(b)||b.includes(a));
 };
+// Vinculación AUTOMÁTICA de pagos a gastos fijos: criterio más estricto que coincideFijo.
+// Nombre: todas las palabras del más corto aparecen enteras en el más largo, sin importar
+// mayúsculas, acentos, signos ni espacios ("Prime video" ↔ "Prime video Apple tv" sí; "Gas" ↔ "Gasoil" no).
+const normFijo=s=>sinAcentos(s).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const mismoNombreFijo=(desc,nombre)=>{
+  const a=normFijo(desc).split(' ').filter(Boolean),b=normFijo(nombre).split(' ').filter(Boolean);
+  if(!a.length||!b.length)return false;
+  const[corto,largo]=a.length<=b.length?[a,b]:[b,a];
+  if(corto.join(' ').length<3)return false;
+  return corto.every(w=>largo.includes(w));
+};
+// Monto: dentro del ±30% del monto del fijo (si el fijo no tiene monto cargado, no se vincula solo).
+const montoParecido=(monto,ref)=>{const m=Number(monto)||0,r=Number(ref)||0;return r>0&&m>0&&Math.abs(m-r)<=r*0.3;};
 const MESES_L=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 const DIAS_L=['Domingo','Lunes','Martes','Miércoles','Jueves','Viernes','Sábado'];
 const mlabel=m=>{if(!m)return'';const[y,mo]=m.split('-');return MESES_L[+mo-1]+' '+y;};
@@ -850,7 +863,10 @@ function ModalMov({tarjetas,fijos=[],movs=[],onGuardar,onEditar,onClose,tipoInic
     // Dashboard lo cuenten como pagado. El mes usa primerMesNoPagado para que un pago adelantado
     // (cargado antes del vencimiento) quede en el mes que corresponde y no en el de la fecha tal cual.
     const fijoVinculado=vinculoFijo&&fijosDisponibles.find(f=>f.id===vinculoFijo);
-    const camposFijo=tipo==='gasto'&&!esCuota?(fijoVinculado?{fijoId:fijoVinculado.id,fijoMes:primerMesNoPagado(fijoVinculado,movs,fecha)}:{fijoId:null,fijoMes:null}):{};
+    // Al EDITAR un pago que ya estaba vinculado, ese mismo movimiento no cuenta como "pago" de su
+    // mes: si contara, primerMesNoPagado lo corría al mes siguiente y el fijo volvía a "por vencer".
+    const movsSinEste=esEdicion?(movs||[]).filter(x=>x.id!==movimiento.id):movs;
+    const camposFijo=tipo==='gasto'&&!esCuota?(fijoVinculado?{fijoId:fijoVinculado.id,fijoMes:primerMesNoPagado(fijoVinculado,movsSinEste,fecha)}:{fijoId:null,fijoMes:null}):{};
 
     if(esEdicion){
       if(esCuota){
@@ -1710,13 +1726,24 @@ function GastosFijos({fijos,movs,setMovs,onAgregar,onEditar,onEliminar,mostrarDe
   const sugerenciaFijo=f=>{
     const mesAnterior=(()=>{const[y,m]=mes.split('-').map(Number);const d=new Date(y,m-2,1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');})();
     return(movs||[]).find(m=>{
-      if(m.tipo!=='gasto'||m.fijoId||ignorados.has(m.id))return false;
-      if((m.ent||'personal')!==f.entidad)return false;
+      if(m.tipo!=='gasto'||ignorados.has(m.id))return false;
       const mesM=mk(m.fecha);if(mesM!==mes&&mesM!==mesAnterior)return false;
+      if(m.fijoId){
+        // Pago de ESTE fijo, hecho este mes (o el anterior), pero anotado para otro mes aunque este
+        // mes sigue impago (pasaba al editarlo: se corría al mes siguiente). Se ofrece devolverlo.
+        if(m.fijoId===f.id)return!!m.fijoMes&&m.fijoMes!==mes&&(m.fijoMes>mes||mesM===mes);
+        // Vinculado a OTRO fijo que sigue activo: es de ese, no se toca.
+        const otro=(fijos||[]).find(x=>x.id===m.fijoId);
+        if(otro&&otro.activo)return false;
+        // Vinculado a un fijo que ya no existe o está desactivado (ej: se borró y se volvió a crear):
+        // se muestra "📌 Fijo" en Movimientos pero no cuenta para ninguno. Se compara por nombre.
+      }
+      // Gasto suelto: se compara por nombre, sin exigir la misma entidad (si se cargó como
+      // "Negocio" un fijo "Personal", antes no se sugería nunca).
       return coincideFijo(m.desc,f.nombre);
     })||null;
   };
-  const vincularSugerencia=(f,m)=>setMovs(prev=>prev.map(x=>x.id===m.id?{...x,fijoId:f.id,fijoMes:primerMesNoPagado(f,movs,m.fecha)}:x));
+  const vincularSugerencia=(f,m)=>setMovs(prev=>prev.map(x=>x.id===m.id?{...x,ent:f.entidad||x.ent,fijoId:f.id,fijoMes:primerMesNoPagado(f,(movs||[]).filter(y=>y.id!==m.id),m.fecha)}:x));
   const ignorarSugerencia=m=>setIgnorados(prev=>new Set(prev).add(m.id));
   const totF=fijos.filter(f=>f.activo).reduce((a,f)=>a+f.monto,0);
   const totP=fijos.filter(f=>f.activo&&pagado(f)).reduce((a,f)=>a+f.monto,0);
@@ -1785,7 +1812,7 @@ function GastosFijos({fijos,movs,setMovs,onAgregar,onEditar,onEliminar,mostrarDe
             </div>
           </div>
           {sug&&<div style={{marginTop:10,paddingTop:10,borderTop:'0.5px solid var(--border)'}}>
-            <div style={{fontSize:12,color:'var(--t2)',marginBottom:7}}>💡 Ya cargaste <b style={{color:'var(--text)'}}>"{sug.desc}"</b> el {fechaLarga(sug.fecha)} ({fmt(sug.monto)}). ¿Es el pago de este fijo?</div>
+            <div style={{fontSize:12,color:'var(--t2)',marginBottom:7}}>{sug.fijoId===f.id?<>💡 El pago del {fechaLarga(sug.fecha)} ({fmt(sug.monto)}) quedó anotado para <b style={{color:'var(--text)'}}>{mlabel(sug.fijoMes)}</b>. ¿Es el pago de este mes?</>:<>💡 Ya cargaste <b style={{color:'var(--text)'}}>"{sug.desc}"</b> el {fechaLarga(sug.fecha)} ({fmt(sug.monto)}). ¿Es el pago de este fijo?</>}</div>
             <div style={{display:'flex',gap:8}}>
               <button onClick={()=>vincularSugerencia(f,sug)} style={{flex:1,padding:'7px 0',borderRadius:10,border:'none',background:'var(--primary)',color:'#fff',fontSize:12,fontWeight:700,cursor:'pointer'}}>Sí, es este pago</button>
               <button onClick={()=>ignorarSugerencia(sug)} style={{padding:'7px 14px',borderRadius:10,border:'1px solid var(--border)',background:'transparent',color:'var(--t2)',fontSize:12,fontWeight:600,cursor:'pointer'}}>No</button>
@@ -2301,6 +2328,46 @@ function App(){
     window.addEventListener('popstate',onPop);
     return()=>window.removeEventListener('popstate',onPop);
   },[]);
+
+  // Vinculación automática: un gasto de ESTE mes que corresponde a un gasto fijo activo que todavía
+  // figura impago queda vinculado solo (sin tener que tocar "Sí, es este pago"). Para no vincular de
+  // más: misma entidad (Personal/Negocio), nombre que coincide (mismoNombreFijo), monto parecido
+  // (±30%) y un único candidato de cada lado. Si algo no cierra, queda la sugerencia con el toque en
+  // Gastos Fijos. También corrige un pago de ese mismo fijo que quedó anotado en otro mes, o
+  // vinculado a un fijo que ya no existe. Avisa con "Deshacer"; si se deshace, ese gasto no se
+  // vuelve a vincular solo.
+  const setMovsRef=useRef(setMovs);setMovsRef.current=setMovs;
+  useEffect(()=>{
+    if(!uid||!rF||!rM)return;
+    const mesAct=mk(hoy());
+    let noAuto;try{noAuto=new Set(JSON.parse(localStorage.getItem('ec_fijo_noauto')||'[]'));}catch(e){noAuto=new Set();}
+    const activos=(fijos||[]).filter(f=>f.activo);
+    const idsActivos=new Set(activos.map(f=>f.id));
+    const pend=activos.filter(f=>!fijoPagado(f,movs,mesAct));
+    if(!pend.length)return;
+    const candidatos=m=>{
+      if(m.tipo!=='gasto'||mk(m.fecha)!==mesAct||noAuto.has(m.id))return[];
+      if(m.fijoId&&idsActivos.has(m.fijoId)){
+        const f=pend.find(x=>x.id===m.fijoId);
+        return f&&m.fijoMes!==mesAct?[f]:[];
+      }
+      return pend.filter(f=>(m.ent||'personal')===(f.entidad||'personal')&&mismoNombreFijo(m.desc,f.nombre)&&montoParecido(m.monto,f.monto));
+    };
+    const porFijo={};
+    (movs||[]).forEach(m=>{const c=candidatos(m);if(c.length===1)(porFijo[c[0].id]=porFijo[c[0].id]||[]).push(m);});
+    const asign={};
+    Object.entries(porFijo).forEach(([fid,ms])=>{if(ms.length===1)asign[ms[0].id]=fid;});
+    const ids=Object.keys(asign);
+    if(!ids.length)return;
+    const antes={};
+    (movs||[]).forEach(m=>{if(asign[m.id])antes[m.id]={fijoId:m.fijoId??null,fijoMes:m.fijoMes??null};});
+    setMovs(p=>p.map(m=>asign[m.id]?{...m,fijoId:asign[m.id],fijoMes:mesAct}:m));
+    const nombres=ids.map(id=>(activos.find(f=>f.id===asign[id])||{}).nombre).filter(Boolean).join(', ');
+    mostrarDeshacer(`📌 Pago de ${nombres} vinculado a Gastos fijos`,()=>{
+      try{const s=new Set(JSON.parse(localStorage.getItem('ec_fijo_noauto')||'[]'));ids.forEach(i=>s.add(i));localStorage.setItem('ec_fijo_noauto',JSON.stringify([...s].slice(-300)));}catch(e){}
+      setMovsRef.current(p=>p.map(m=>antes[m.id]?{...m,...antes[m.id]}:m));
+    });
+  },[uid,rF,rM,fijos,movs]);
 
   // Aviso local (una vez por día) de gastos fijos vencidos o por vencer en los próximos 2 días.
   // No usa ningún servidor: solo Notification/Service Worker del propio navegador.

@@ -1,5 +1,5 @@
 // Service Worker — Emma Control
-const CACHE = 'emma-control-v10';
+const CACHE = 'emma-control-v11';
 
 self.addEventListener('install', e => {
   self.skipWaiting();
