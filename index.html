@@ -173,7 +173,7 @@
       // Se usa el ID real del documento de Firestore como id del movimiento (si no traía uno
       // propio ya cargado). Así la deduplicación al importar es exacta y no depende solo de
       // comparar fecha+descripción+monto, que puede fallar con movimientos parecidos.
-      .get().then(function(snap){var movs=[];snap.forEach(function(d){var data=d.data();if(!data.id)data.id=d.id;movs.push(data);});cb(movs);}).catch(function(e){cb([]);});
+      .get().then(function(snap){var movs=[];snap.forEach(function(d){var data=d.data();if(!data.id)data.id=d.id;movs.push(data);});cb(movs,false);}).catch(function(e){cb([],true);});
   };
 </script>
 <script type="text/babel">
@@ -433,31 +433,40 @@ function useIntegracion(uid){
   const[importando,setImportando]=useState(false);
   const[ultimaSync,setUltimaSync]=useState(()=>localStorage.getItem('ec_ultima_sync')||'');
   const generarToken=()=>{const t=genToken();setToken(t);localStorage.setItem('ec_token',t);return t;};
-  const importarDesdeLC=(setMovs)=>{
-    if(!token)return alert('Primero generá un código de integración');
+  // Trae lo que La Catalina dejó en la integración y agrega solo lo que no está
+  // (mismo id, o mismo día+descripción+monto+tipo). opts.movsActuales: los
+  // movimientos ya cargados; opts.onFin(n): n nuevos, 0 nada nuevo, -1 error.
+  // Desde 13/12/2026 lo llama también la recarga automática (al abrir la app o
+  // volver a ella) y el botón 🔄 del encabezado.
+  const importarDesdeLC=(setMovs,opts)=>{
+    const o=opts||{};
+    const avisar=(msg,n)=>{if(o.onFin)o.onFin(n);else alert(msg);};
+    if(!token){avisar('Primero generá un código de integración',-2);return;}
     setImportando(true);
-    window.leerIntegracionLC(token,function(movs){
+    window.leerIntegracionLC(token,function(movs,error){
       setImportando(false);
-      if(!movs||movs.length===0){alert('No hay datos nuevos de La Catalina');return;}
+      if(error){avisar('No se pudo leer La Catalina. Revisá la conexión.',-1);return;}
       const ahora=new Date().toLocaleString('es-AR');
       setUltimaSync(ahora);localStorage.setItem('ec_ultima_sync',ahora);
-      setMovs(prev=>{
+      const filtrar=(prev,lista)=>{
         const ids=new Set(prev.map(m=>m.id).filter(Boolean));
         const clave=m=>`${m.fecha}|${(m.desc||'').trim().toLowerCase()}|${m.monto}|${m.tipo}`;
         // Conteo por clave (multiset): permite que existan legítimamente varios
         // movimientos iguales (mismo día/desc/monto/tipo) sin tratarlos todos como duplicados.
         const disponibles={};
         prev.forEach(m=>{const k=clave(m);disponibles[k]=(disponibles[k]||0)+1;});
-        const nuevos=movs.filter(m=>{
+        return lista.filter(m=>{
           if(m.id&&ids.has(m.id))return false; // ya existe por ID: es el mismo registro
           const k=clave(m);
           if(disponibles[k]>0){disponibles[k]--;return false;} // ya hay uno igual sin usar: es duplicado
           return true; // no queda ninguno igual disponible: es un movimiento nuevo y real
         });
-        if(nuevos.length===0){alert('Todos los datos ya estaban importados (sin duplicados)');return prev;}
-        alert('✅ Se importaron '+nuevos.length+' registro(s) desde La Catalina');
-        return[...prev,...nuevos];
-      });
+      };
+      const nuevos=filtrar(o.movsActuales||[],movs||[]);
+      if(nuevos.length===0){avisar((movs||[]).length===0?'No hay datos nuevos de La Catalina':'Todos los datos ya estaban importados (sin duplicados)',0);return;}
+      // Se vuelve a filtrar contra el estado real por si entró algo mientras tanto.
+      setMovs(prev=>{const n=filtrar(prev,nuevos);return n.length?[...prev,...n]:prev;});
+      avisar('✅ Se importaron '+nuevos.length+' registro(s) desde La Catalina',nuevos.length);
     });
   };
   return{token,generarToken,importarDesdeLC,importando,ultimaSync};
@@ -581,7 +590,7 @@ function RielNav({act,go,onVoz}){
     {act!=='dashboard'&&<button aria-label="Comando por voz" onClick={onVoz} style={{marginTop:'auto',width:50,height:50,borderRadius:25,border:'1px solid var(--border)',background:'var(--card)',color:'var(--text)',display:'flex',alignItems:'center',justifyContent:'center'}}><Ico n="mic" s={21}/></button>}
   </div>;
 }
-function HeaderApp({onInicio}){
+function HeaderApp({onInicio,onRecargar,recargando}){
   const[hora,setHora]=useState(()=>{const d=new Date();return pad(d.getHours())+':'+pad(d.getMinutes());});
   useEffect(()=>{const t=setInterval(()=>{const d=new Date();setHora(pad(d.getHours())+':'+pad(d.getMinutes()));},30000);return()=>clearInterval(t);},[]);
   return<div style={{padding:'14px 16px',background:'var(--card)',borderBottom:'0.5px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center',flexShrink:0}}>
@@ -589,7 +598,10 @@ function HeaderApp({onInicio}){
       <div onClick={onInicio} aria-label="Ir a Inicio" style={{width:32,height:32,borderRadius:9,background:'var(--primary)',display:'flex',alignItems:'center',justifyContent:'center',fontFamily:'var(--fh)',fontWeight:800,fontSize:'0.8rem',color:'#fff',flexShrink:0,letterSpacing:'0.02em',cursor:onInicio?'pointer':'default'}}>EC</div>
       <div style={{fontFamily:'var(--fn)',fontSize:'1.12rem',fontWeight:700,color:'var(--text)',letterSpacing:'-0.01em'}}>{fechaLarga(hoy())}</div>
     </div>
-    <div style={{fontFamily:'var(--fn)',fontSize:'1.3rem',fontWeight:700,color:'var(--text)',letterSpacing:'-0.02em'}}>{hora}</div>
+    <div style={{display:'flex',alignItems:'center',gap:10}}>
+      {onRecargar&&<button onClick={onRecargar} disabled={recargando} aria-label="Traer lo nuevo de La Catalina" title="Traer lo nuevo de La Catalina" style={{width:34,height:34,borderRadius:10,border:'1px solid var(--border)',background:'var(--card)',color:'var(--text)',fontSize:16,display:'flex',alignItems:'center',justifyContent:'center',cursor:recargando?'default':'pointer',padding:0,flexShrink:0}}>{recargando?<span className="spin">⏳</span>:'🔄'}</button>}
+      <div style={{fontFamily:'var(--fn)',fontSize:'1.3rem',fontWeight:700,color:'var(--text)',letterSpacing:'-0.02em'}}>{hora}</div>
+    </div>
   </div>;
 }
 function Plegable({titulo,defaultOpen,children}){
@@ -2110,6 +2122,37 @@ function App(){
     db.collection('users').doc(uid).set({email:user.email||'',nombre:user.displayName||'',actualizado:new Date().toISOString()},{merge:true}).catch(()=>{});
   },[uid,user&&user.email,user&&user.displayName]);
   const[movs,setMovs,rM]=useFirestoreColl(uid,'movimientos',[]);
+  // ── Traer lo nuevo de La Catalina (13/12/2026) ──
+  // Antes solo se importaba con el botón escondido en Config. Ahora se trae
+  // solo al abrir la app y cada vez que se vuelve a ella (como mucho una vez
+  // por minuto), y con el botón 🔄 del encabezado. Espera a que los
+  // movimientos estén cargados, para no duplicar nada.
+  const movsRef=useRef(movs);movsRef.current=movs;
+  // La lectura de La Catalina tarda (va por internet): se guarda siempre el
+  // último setMovs, que parte del estado más nuevo, para no pisar un
+  // movimiento cargado mientras tanto.
+  const setMovsLCRef=useRef(setMovs);setMovsLCRef.current=setMovs;
+  const integRef=useRef(integracion);integRef.current=integracion;
+  const ultImpLC=useRef(0);
+  const[avisoLC,setAvisoLC]=useState(null);
+  const avisoLCTimer=useRef(null);
+  const mostrarAvisoLC=useCallback(msg=>{clearTimeout(avisoLCTimer.current);setAvisoLC(msg);avisoLCTimer.current=setTimeout(()=>setAvisoLC(null),4500);},[]);
+  const syncLC=useCallback(manual=>{
+    const integ=integRef.current;
+    if(!uid||!rM||!integ.token||integ.importando)return;
+    if(!manual&&Date.now()-ultImpLC.current<60000)return;
+    ultImpLC.current=Date.now();
+    integ.importarDesdeLC(x=>setMovsLCRef.current(x),{movsActuales:movsRef.current,onFin:n=>{
+      if(n>0)mostrarAvisoLC('✅ '+n+(n===1?' movimiento nuevo':' movimientos nuevos')+' de La Catalina');
+      else if(manual)mostrarAvisoLC(n===-1?'⚠️ No se pudo leer La Catalina. Revisá la conexión.':'Sin novedades de La Catalina');
+    }});
+  },[uid,rM,mostrarAvisoLC]);
+  useEffect(()=>{if(uid&&rM&&integracion.token)syncLC(false);},[uid,rM,integracion.token,syncLC]);
+  useEffect(()=>{
+    const f=()=>{if(document.visibilityState==='visible')syncLC(false);};
+    document.addEventListener('visibilitychange',f);window.addEventListener('focus',f);
+    return()=>{document.removeEventListener('visibilitychange',f);window.removeEventListener('focus',f);};
+  },[syncLC]);
   const[tarj,setTarj,rT]=useFirestoreColl(uid,'tarjetas',[]);
   const[fijos,setFijos,rF]=useFirestoreColl(uid,'gastosFijos',FDEF);
   const[pagos,setPagos,rP]=useFirestore(uid,'pagosFijos',[]);
@@ -2416,7 +2459,7 @@ function App(){
     case'fijos':return<GastosFijos fijos={fijos} movs={movs} setMovs={setMovs} onAgregar={()=>{setEFijo(null);setMFijo(true);}} onEditar={f=>{setEFijo(f);setMFijo(true);}} onEliminar={delFijo} mostrarDeshacer={mostrarDeshacer}/>;
     case'mas':return<Dashboard diseno="mas" movs={movs} setMovs={setMovs} fijos={fijos} pagos={pagos} tarjetas={tarj} onNuevo={t=>abrirMov(typeof t==='string'?t:null)} onVoz={iniciarVoz}/>;
     case'arqueo':return<Arqueo movs={movs} pagos={pagos} onVolver={()=>setPant('dashboard')}/>;
-    case'config':return<Config user={user} onCerrarSesion={cerrarSesion} tema={tema} setTema={setTema} diseno={diseno} setDiseno={setDiseno} esc={esc} setEsc={setEsc} integracion={integracion} onSyncLC={()=>integracion.importarDesdeLC(setMovs)} onExportar={exportarDatos} onImportar={importarDatos} onLimpiar={limpiarDatos}/>;
+    case'config':return<Config user={user} onCerrarSesion={cerrarSesion} tema={tema} setTema={setTema} diseno={diseno} setDiseno={setDiseno} esc={esc} setEsc={setEsc} integracion={integracion} onSyncLC={()=>syncLC(true)} onExportar={exportarDatos} onImportar={importarDatos} onLimpiar={limpiarDatos}/>;
   }};
 
   const fabAccion=pant==='tarjetas'?(()=>{setETarj(null);setMTarj(true);}):pant==='fijos'?(()=>{setEFijo(null);setMFijo(true);}):iniciarVoz;
@@ -2428,7 +2471,8 @@ function App(){
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
     >
-      <HeaderApp onInicio={()=>setPant('dashboard')}/>
+      <HeaderApp onInicio={()=>setPant('dashboard')} onRecargar={integracion.token?()=>syncLC(true):null} recargando={integracion.importando}/>
+      {avisoLC&&<div style={{position:'absolute',left:14,right:14,top:70,zIndex:310,background:'var(--card)',border:'1px solid var(--border)',borderRadius:14,padding:'10px 14px',fontSize:13,fontWeight:600,color:'var(--text)',boxShadow:'0 8px 24px rgba(0,0,0,0.25)'}} onClick={()=>setAvisoLC(null)}>{avisoLC}</div>}
       {diseno==='pestanas'&&navPant.includes(pant)&&<TabsArriba act={pant} go={setPant}/>}
       {diseno==='riel'
         ?<div style={{flex:1,minHeight:0,display:'flex'}}>
