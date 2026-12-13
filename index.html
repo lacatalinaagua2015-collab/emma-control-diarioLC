@@ -432,7 +432,26 @@ function useIntegracion(uid){
   const[token,setToken]=useState(()=>localStorage.getItem('ec_token')||'');
   const[importando,setImportando]=useState(false);
   const[ultimaSync,setUltimaSync]=useState(()=>localStorage.getItem('ec_ultima_sync')||'');
-  const generarToken=()=>{const t=genToken();setToken(t);localStorage.setItem('ec_token',t);return t;};
+  // El código se guarda también en la cuenta (users/<uid>.ecToken) para que
+  // todos los dispositivos con la misma cuenta queden vinculados (13/12/2026:
+  // en la PC no había código y por eso no traía nada de La Catalina).
+  const guardarEnCuenta=t=>{if(uid&&db)db.collection('users').doc(uid).set({ecToken:t},{merge:true}).catch(()=>{});};
+  const usarToken=t=>{setToken(t);localStorage.setItem('ec_token',t);guardarEnCuenta(t);};
+  const generarToken=()=>{const t=genToken();usarToken(t);return t;};
+  const vincularToken=txt=>{const t=String(txt||'').toUpperCase().replace(/[^A-Z0-9]/g,'');if(t.length<3||t.length>16)return false;usarToken(t);return true;};
+  const desvincular=()=>{localStorage.removeItem('ec_token');setToken('');if(uid&&db&&window.firebase&&firebase.firestore&&firebase.firestore.FieldValue)db.collection('users').doc(uid).update({ecToken:firebase.firestore.FieldValue.delete()}).catch(()=>{});};
+  useEffect(()=>{
+    if(!uid||!db)return;
+    let vivo=true;
+    db.collection('users').doc(uid).get().then(snap=>{
+      if(!vivo)return;
+      const enCuenta=snap.exists?(snap.data()||{}).ecToken:'';
+      const local=localStorage.getItem('ec_token')||'';
+      if(!local&&enCuenta){setToken(enCuenta);localStorage.setItem('ec_token',enCuenta);}
+      else if(local&&!enCuenta)guardarEnCuenta(local);
+    }).catch(()=>{});
+    return()=>{vivo=false;};
+  },[uid]);
   // Trae lo que La Catalina dejó en la integración y agrega solo lo que no está
   // (mismo id, o mismo día+descripción+monto+tipo). opts.movsActuales: los
   // movimientos ya cargados; opts.onFin(n): n nuevos, 0 nada nuevo, -1 error.
@@ -469,7 +488,7 @@ function useIntegracion(uid){
       avisar('✅ Se importaron '+nuevos.length+' registro(s) desde La Catalina',nuevos.length);
     });
   };
-  return{token,generarToken,importarDesdeLC,importando,ultimaSync};
+  return{token,generarToken,vincularToken,desvincular,importarDesdeLC,importando,ultimaSync};
 }
 
 /* ══ TEMA (4 variantes: 2 oscuras + 2 claras) ══ */
@@ -1971,6 +1990,7 @@ const TEMAS_INFO_EC=[
   {key:'dark-ambar',label:'Oscuro Ámbar',icon:'🔥',preview:['#17140f','#ffb84d','#f5f1e8']}
 ];
 function Config({user,onCerrarSesion,tema,setTema,diseno,setDiseno,esc,setEsc,integracion,onSyncLC,onImportar,onExportar,onLimpiar}){
+  const[codigoLC,setCodigoLC]=useState('');
   const cambiarPass=async()=>{if(!window.confirm('¿Enviamos un email para cambiar tu contraseña?'))return;await auth.sendPasswordResetEmail(user.email);alert('✅ Email enviado a '+user.email);};
   return<div style={S.scr}>
     <div style={{padding:'14px 16px 12px',background:'var(--card)',borderBottom:'0.5px solid var(--border)'}}><span style={{fontFamily:'var(--fh)',fontSize:18,fontWeight:800,color:'var(--text)'}}>Configuración</span></div>
@@ -1988,8 +2008,11 @@ function Config({user,onCerrarSesion,tema,setTema,diseno,setDiseno,esc,setEsc,in
         <div style={{fontSize:11,color:'var(--t2)',marginBottom:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'0.04em'}}>🔗 Vincular con La Catalina</div>
         {!integracion.token
           ?<>
-            <div style={{fontSize:13,color:'var(--t2)',lineHeight:1.6,marginBottom:12}}>Generá un código único y pegalo en La Catalina → Config → "Código Emma Control". Los ingresos y gastos se enviarán automáticamente al cerrar el día.</div>
-            <button style={S.btnP} onClick={integracion.generarToken}>Generar código</button>
+            <div style={{fontSize:13,color:'var(--text)',lineHeight:1.5,marginBottom:8}}>¿La Catalina ya tiene un código? Copialo de La Catalina → Config → "Código Emma Control" y pegalo acá.</div>
+            <input style={{...S.inp,marginBottom:8,fontFamily:'monospace',letterSpacing:'0.15em',textTransform:'uppercase'}} value={codigoLC} onChange={e=>setCodigoLC(e.target.value)} placeholder="Ej: AB23CD45" autoCapitalize="characters"/>
+            <button style={{...S.btnP,marginBottom:12}} onClick={()=>{if(!integracion.vincularToken(codigoLC))alert('Ese código no parece válido. Copialo tal cual de La Catalina.');}}>🔗 Vincular con este código</button>
+            <div style={{fontSize:12,color:'var(--t2)',lineHeight:1.5,marginBottom:8}}>Si todavía no vinculaste nunca, generá uno nuevo y pegalo en La Catalina.</div>
+            <button style={{...S.btn,width:'100%',padding:'10px',fontSize:13,textAlign:'center'}} onClick={()=>{if(window.confirm('¿Generar un código NUEVO? Si La Catalina ya tiene uno, vas a tener que cambiarlo allá también.'))integracion.generarToken();}}>Generar código nuevo</button>
           </>
           :<>
             <div style={{fontSize:11,color:'var(--t2)',marginBottom:6,fontWeight:600}}>Tu código de integración</div>
@@ -1999,7 +2022,7 @@ function Config({user,onCerrarSesion,tema,setTema,diseno,setDiseno,esc,setEsc,in
               {integracion.importando?<span className="spin">⏳</span>:'📥 Importar ahora desde La Catalina'}
             </button>
             {integracion.ultimaSync&&<div style={{fontSize:11,color:'var(--t3)',textAlign:'center',marginBottom:8}}>Última sincronización: {integracion.ultimaSync}</div>}
-            <button onClick={()=>{if(window.confirm('¿Desvincular? Perdés el código actual.')){{integracion.generarToken&&localStorage.removeItem('ec_token');window.location.reload();}}}} style={{...S.btn,width:'100%',padding:'9px',fontSize:12,color:'#dc2626',border:'0.5px solid #fecaca',textAlign:'center'}}>🗑️ Desvincular</button>
+            <button onClick={()=>{if(window.confirm('¿Desvincular? Perdés el código actual.')){{integracion.desvincular();window.location.reload();}}}} style={{...S.btn,width:'100%',padding:'9px',fontSize:12,color:'#dc2626',border:'0.5px solid #fecaca',textAlign:'center'}}>🗑️ Desvincular</button>
           </>}
       </div>
       {setDiseno&&<div style={{...S.card,marginBottom:12}}>
@@ -2139,6 +2162,7 @@ function App(){
   const mostrarAvisoLC=useCallback(msg=>{clearTimeout(avisoLCTimer.current);setAvisoLC(msg);avisoLCTimer.current=setTimeout(()=>setAvisoLC(null),4500);},[]);
   const syncLC=useCallback(manual=>{
     const integ=integRef.current;
+    if(manual&&!integ.token){mostrarAvisoLC('🔗 Este dispositivo no está vinculado con La Catalina. Andá a Config → Vincular con La Catalina.');return;}
     if(!uid||!rM||!integ.token||integ.importando)return;
     if(!manual&&Date.now()-ultImpLC.current<60000)return;
     ultImpLC.current=Date.now();
@@ -2471,7 +2495,7 @@ function App(){
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
     >
-      <HeaderApp onInicio={()=>setPant('dashboard')} onRecargar={integracion.token?()=>syncLC(true):null} recargando={integracion.importando}/>
+      <HeaderApp onInicio={()=>setPant('dashboard')} onRecargar={()=>syncLC(true)} recargando={integracion.importando}/>
       {avisoLC&&<div style={{position:'absolute',left:14,right:14,top:70,zIndex:310,background:'var(--card)',border:'1px solid var(--border)',borderRadius:14,padding:'10px 14px',fontSize:13,fontWeight:600,color:'var(--text)',boxShadow:'0 8px 24px rgba(0,0,0,0.25)'}} onClick={()=>setAvisoLC(null)}>{avisoLC}</div>}
       {diseno==='pestanas'&&navPant.includes(pant)&&<TabsArriba act={pant} go={setPant}/>}
       {diseno==='riel'
