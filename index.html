@@ -582,12 +582,22 @@ function RielNav({act,go,onVoz}){
 function HeaderApp({onInicio,onRecargar,recargando}){
   const[hora,setHora]=useState(()=>{const d=new Date();return pad(d.getHours())+':'+pad(d.getMinutes());});
   useEffect(()=>{const t=setInterval(()=>{const d=new Date();setHora(pad(d.getHours())+':'+pad(d.getMinutes()));},30000);return()=>clearInterval(t);},[]);
-  return<div style={{padding:'14px 16px',background:'var(--card)',borderBottom:'0.5px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center',flexShrink:0}}>
-    <div style={{display:'flex',alignItems:'center',gap:10}}>
+  // Logo 2027 (pedido 2026-12-14): EC para volver al inicio, al lado el día
+  // con la fecha debajo, después el logo de La Catalina (se achica solo si
+  // la pantalla es angosta), y a la derecha sincronizar y la hora.
+  const dHoy=new Date(hoy()+'T12:00:00');
+  return<div style={{padding:'10px 14px',background:'var(--card)',borderBottom:'0.5px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,flexShrink:0}}>
+    <div style={{display:'flex',alignItems:'center',gap:8,flex:1,minWidth:0}}>
       <div onClick={onInicio} aria-label="Ir a Inicio" style={{width:32,height:32,borderRadius:9,background:'var(--primary)',display:'flex',alignItems:'center',justifyContent:'center',fontFamily:'var(--fh)',fontWeight:800,fontSize:'0.8rem',color:'#fff',flexShrink:0,letterSpacing:'0.02em',cursor:onInicio?'pointer':'default'}}>EC</div>
-      <div style={{fontFamily:'var(--fn)',fontSize:'1.12rem',fontWeight:700,color:'var(--text)',letterSpacing:'-0.01em'}}>{fechaLarga(hoy())}</div>
+      <div style={{display:'flex',flexDirection:'column',lineHeight:1.15,flexShrink:0}}>
+        <span style={{fontFamily:'var(--fn)',fontSize:'1.12rem',fontWeight:700,color:'var(--text)',letterSpacing:'-0.01em'}}>{DIAS_L[dHoy.getDay()]}</span>
+        <span style={{fontSize:'0.75rem',fontWeight:600,color:'var(--t2)'}}>{dHoy.getDate()} de {MESES_L[dHoy.getMonth()].toLowerCase()}</span>
+      </div>
+      <div style={{flex:1,minWidth:0,display:'flex',justifyContent:'center',alignItems:'center'}}>
+        <img src="logo-2027.png" alt="La Catalina" style={{display:'block',width:'auto',height:'auto',maxWidth:'100%',maxHeight:44,filter:'drop-shadow(0 1px 2px rgba(0,0,0,0.45))'}}/>
+      </div>
     </div>
-    <div style={{display:'flex',alignItems:'center',gap:10}}>
+    <div style={{display:'flex',alignItems:'center',gap:8,flexShrink:0}}>
       {onRecargar&&<button onClick={onRecargar} disabled={recargando} aria-label="Traer lo nuevo de La Catalina" title="Traer lo nuevo de La Catalina" style={{width:34,height:34,borderRadius:10,border:'1px solid var(--border)',background:'var(--card)',color:'var(--text)',fontSize:16,display:'flex',alignItems:'center',justifyContent:'center',cursor:recargando?'default':'pointer',padding:0,flexShrink:0}}>{recargando?<span className="spin">⏳</span>:'🔄'}</button>}
       <div style={{fontFamily:'var(--fn)',fontSize:'1.3rem',fontWeight:700,color:'var(--text)',letterSpacing:'-0.02em'}}>{hora}</div>
     </div>
@@ -2461,10 +2471,12 @@ function App(){
 
   return(
     <div
-      style={{display:'flex',flexDirection:'column',height:'100%',position:'relative',overflow:'hidden',touchAction:'pan-y',overscrollBehavior:'none'}}
+      style={{display:'flex',flexDirection:'column',height:'100%',position:'relative',overflow:'hidden',touchAction:'pan-y',overscrollBehavior:'none',isolation:'isolate'}}
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
     >
+      {/* Marca de agua LC (pedido 2026-12-14): tenue, detrás de todo, sin bloquear toques */}
+      <div aria-hidden="true" style={{position:'absolute',left:'8%',right:'8%',top:'28%',height:'42%',zIndex:-1,pointerEvents:'none',background:'url(lc-marca.png) center / contain no-repeat',opacity:0.10}}/>
       <HeaderApp onInicio={()=>setPant('dashboard')} onRecargar={()=>syncLC(true)} recargando={integracion.importando}/>
       {avisoLC&&<div style={{position:'absolute',left:14,right:14,top:70,zIndex:310,background:'var(--card)',border:'1px solid var(--border)',borderRadius:14,padding:'10px 14px',fontSize:13,fontWeight:600,color:'var(--text)',boxShadow:'0 8px 24px rgba(0,0,0,0.25)'}} onClick={()=>setAvisoLC(null)}>{avisoLC}</div>}
       {diseno==='pestanas'&&navPant.includes(pant)&&<TabsArriba act={pant} go={setPant}/>}
