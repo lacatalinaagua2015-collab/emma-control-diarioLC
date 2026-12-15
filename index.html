@@ -509,6 +509,70 @@ function useTema(){
 }
 
 /* ══ CONSTANTES ══ */
+/* ══ COMIDA DIARIA (15/12/2026) ══
+   Cada día se carga sola la comida: "comida", Personal, Alimentación, efectivo, con el monto que
+   más usa. Se hace al abrir la app (o al volver a ella / cambiar el día): se completan los días
+   que faltan desde la última comida cargada hasta hoy (como mucho los últimos 7). Cada registro
+   automático tiene id fijo "comida-AAAA-MM-DD", así dos dispositivos nunca la duplican, y queda
+   marcado con auto:'comida'. En "comidaAuto.ultimoDia" se anota el último día ya procesado, para
+   que si él borra una comida ("No hubo" o Deshacer) no se vuelva a cargar sola.
+   La carga manual de los demás gastos no cambia. */
+const COMIDA_MONTOS_BASE=[13000,16000,20000,25000];
+const DIAS_CORTO=['dom','lun','mar','mié','jue','vie','sáb'];
+const fechaISO=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const sumarDias=(f,n)=>{const d=new Date(f+'T12:00:00');d.setDate(d.getDate()+n);return fechaISO(d);};
+const diaCorto=f=>{const d=new Date(f+'T12:00:00');return DIAS_CORTO[d.getDay()]+' '+d.getDate();};
+const esComidaDiaria=m=>!!m&&m.tipo==='gasto'&&String(m.desc||'').trim().toLowerCase()==='comida';
+const idComidaDia=f=>'comida-'+f;
+const nuevaComida=(f,monto,extra)=>({id:idComidaDia(f),tipo:'gasto',ent:'personal',desc:'comida',monto,fecha:f,metodo:'efectivo',tarjetaId:'',cat:'Alimentación',auto:'comida',...(extra||{})});
+// Montos de "comida" más usados (hasta 4). No cuentan los cargados solos que él no tocó, para
+// que el automático no se refuerce a sí mismo. Si hay menos de 4, se completa con los habituales.
+function montosComida(movs){
+  const f={};
+  (movs||[]).forEach(m=>{if(!esComidaDiaria(m)||(m.auto&&!m.montoElegido))return;const v=Math.round(Number(m.monto));if(v>0)f[v]=(f[v]||0)+1;});
+  const top=Object.entries(f).sort((a,b)=>b[1]-a[1]||a[0]-b[0]).slice(0,4).map(([v])=>Number(v));
+  const masUsado=top[0]||COMIDA_MONTOS_BASE[0];
+  const lista=[...top];COMIDA_MONTOS_BASE.forEach(v=>{if(lista.length<4&&!lista.includes(v))lista.push(v);});
+  return{lista:lista.sort((a,b)=>a-b),masUsado};
+}
+// Días sin comida desde el día siguiente a la última cargada (o al último ya procesado) hasta hoy.
+function diasComidaFaltantes(movs,ultimoDia,hoyF){
+  const conComida=new Set((movs||[]).filter(esComidaDiaria).map(m=>m.fecha));
+  let ult='';conComida.forEach(f=>{if(f<=hoyF&&f>ult)ult=f;});
+  if(ultimoDia&&ultimoDia>ult)ult=ultimoDia;
+  let desde=ult?sumarDias(ult,1):hoyF;
+  const tope=sumarDias(hoyF,-6);if(desde<tope)desde=tope;
+  const dias=[];for(let f=desde;f<=hoyF;f=sumarDias(f,1))if(!conComida.has(f))dias.push(f);
+  return dias;
+}
+// Carga sola la comida de los días que faltan. "listo" = movimientos y comidaAuto ya leídos de
+// Firestore (si no, podría cargar días que en realidad ya estaban).
+function useComidaDiaria({listo,movs,setMovs,comidaAuto,setComidaAuto,mostrarDeshacer}){
+  const[diaHoy,setDiaHoy]=useState(hoy());
+  useEffect(()=>{
+    const f=()=>setDiaHoy(hoy());
+    const t=setInterval(f,5*60000);document.addEventListener('visibilitychange',f);
+    return()=>{clearInterval(t);document.removeEventListener('visibilitychange',f);};
+  },[]);
+  const hecho=useRef('');
+  const setMovsRef=useRef(setMovs);setMovsRef.current=setMovs; // Deshacer usa siempre el setMovs más nuevo
+  useEffect(()=>{
+    if(!listo||!comidaAuto||comidaAuto.activo===false||hecho.current===diaHoy)return;
+    hecho.current=diaHoy;
+    const dias=diasComidaFaltantes(movs,comidaAuto.ultimoDia,diaHoy);
+    if((comidaAuto.ultimoDia||'')<diaHoy)setComidaAuto(p=>({...p,ultimoDia:diaHoy}));
+    if(!dias.length)return;
+    const{masUsado}=montosComida(movs);
+    const nuevos=dias.map(f=>nuevaComida(f,masUsado));
+    const ids=new Set(nuevos.map(n=>n.id));
+    setMovs(p=>{
+      const ya=new Set(p.map(m=>m.id));
+      const add=nuevos.filter(n=>!ya.has(n.id)&&!p.some(m=>esComidaDiaria(m)&&m.fecha===n.fecha));
+      return add.length?[...p,...add]:p;
+    });
+    mostrarDeshacer&&mostrarDeshacer(`🍽️ Comida cargada sola: ${dias.map(diaCorto).join(', ')} (${fmt(masUsado)} c/u)`,()=>setMovsRef.current(p=>p.filter(m=>!ids.has(m.id))));
+  },[listo,diaHoy,comidaAuto&&comidaAuto.activo]);
+}
 const CATS={negocio:['Combustible','Insumos','Sueldos','Mantenimiento','Publicidad','Servicios','Impuestos','Otros'],personal:['Alimentación','Salud','Educación','Entretenimiento','Ropa','Viajes','Hogar','Transporte','Otros'],ingreso:['La Catalina','Otro trabajo','Venta','Suscripción app','Otros']};
 const CCOLORS=['#1e3a5f','#1a472a','#4a1c40','#7c2d12','#1e3a5f','#065666','#312e81','#1c1917'];
 const FDEF=[{id:'f1',nombre:'Luz',monto:0,diaVenc:10,entidad:'personal',cat:'Servicios',activo:true},{id:'f2',nombre:'Gas',monto:0,diaVenc:15,entidad:'personal',cat:'Servicios',activo:true},{id:'f3',nombre:'Agua',monto:0,diaVenc:20,entidad:'personal',cat:'Servicios',activo:true},{id:'f4',nombre:'Teléfono',monto:0,diaVenc:10,entidad:'personal',cat:'Internet/Tel',activo:true},{id:'f5',nombre:'Seguro camioneta',monto:0,diaVenc:5,entidad:'negocio',cat:'Seguros',activo:true}];
@@ -1101,6 +1165,44 @@ function GraficoFinanciero({movs}){
   </div>;
 }
 
+/* Recuadro "Comida del día" del inicio: muestra la comida de anteayer, ayer y hoy (cargada sola)
+   y deja cambiar el monto con un toque, o sacarla si ese día no hubo. */
+function ComidaDiaria({movs,setMovs}){
+  const hoyF=hoy();
+  const{lista,masUsado}=useMemo(()=>montosComida(movs),[movs]);
+  const dias=[sumarDias(hoyF,-2),sumarDias(hoyF,-1),hoyF];
+  const porDia={};
+  (movs||[]).forEach(m=>{if(esComidaDiaria(m)&&dias.includes(m.fecha)&&!porDia[m.fecha])porDia[m.fecha]=m;});
+  const[sel,setSel]=useState(hoyF);
+  const actual=porDia[sel];
+  const montos=actual&&!lista.includes(Math.round(actual.monto))?[...lista,Math.round(actual.monto)].sort((a,b)=>a-b):lista;
+  const elegir=v=>{
+    if(actual)setMovs(p=>p.map(m=>m.id===actual.id?{...m,monto:v,montoElegido:true}:m));
+    else setMovs(p=>p.some(m=>m.id===idComidaDia(sel))?p:[...p,nuevaComida(sel,v,{montoElegido:true})]);
+  };
+  const noHubo=()=>{if(actual&&window.confirm(`¿Sacar la comida del ${diaCorto(sel)} (${fmt(actual.monto)})?`))setMovs(p=>p.filter(m=>m.id!==actual.id));};
+  const btn=on=>({border:`1.5px solid ${on?'var(--primary)':'var(--border)'}`,background:on?'var(--pdim)':'var(--card2)',color:'var(--text)',borderRadius:10,cursor:'pointer',lineHeight:1.15});
+  return<div style={{background:'var(--card)',border:'1px solid var(--border)',borderRadius:14,padding:'10px 12px'}}>
+    <div style={{display:'flex',alignItems:'baseline',justifyContent:'space-between',gap:8,marginBottom:8}}>
+      <span style={{fontSize:14,fontWeight:800,color:'var(--text)'}}>🍽️ Comida del día</span>
+      <span style={{fontSize:11,fontWeight:600,color:'var(--t2)'}}>Personal · Alimentación</span>
+    </div>
+    <div style={{display:'flex',gap:6,marginBottom:8}}>
+      {dias.map(f=>{const m=porDia[f];return<button key={f} type="button" onClick={()=>setSel(f)} style={{...btn(sel===f),flex:1,padding:'5px 4px',minHeight:40}}>
+        <div style={{fontSize:12,fontWeight:700}}>{f===hoyF?'Hoy':diaCorto(f).replace(/^./,c=>c.toUpperCase())}</div>
+        <div style={{fontFamily:'var(--fn)',fontSize:12,fontWeight:800,color:m?'var(--text)':'var(--t2)'}}>{m?fmt(m.monto):'sin cargar'}</div>
+      </button>;})}
+    </div>
+    <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+      {montos.map(v=>{const on=!!actual&&Math.round(actual.monto)===v;return<button key={v} type="button" onClick={()=>elegir(v)} title={v===masUsado?'El más usado':''} style={{...btn(on),flex:'1 0 auto',minHeight:36,padding:'5px 8px',fontFamily:'var(--fn)',fontSize:13,fontWeight:800}}>{v===masUsado?'★ ':''}{fmt(v)}</button>;})}
+    </div>
+    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,marginTop:7}}>
+      <span style={{fontSize:11,color:'var(--t2)',fontWeight:600}}>{actual?(actual.auto&&!actual.montoElegido?`Cargada sola con el más usado (★). Tocá otro monto para cambiarla.`:'Tocá otro monto para cambiarla.'):'Tocá un monto para cargarla.'}</span>
+      {actual&&<button type="button" onClick={noHubo} style={{background:'none',border:'none',color:'var(--danger)',fontSize:12,fontWeight:700,cursor:'pointer',whiteSpace:'nowrap',padding:'4px 0'}}>No hubo ✕</button>}
+    </div>
+  </div>;
+}
+
 function Dashboard({diseno='clasico',movs,setMovs,fijos,pagos,tarjetas,onNuevo,onVoz,onVerTarjetas,onVerConfig,onVerIngresos,onVerEgresos,onVerArqueo,onVerFijos}){
   const[slide,setSlide]=useState(0);
   const[verExtra,setVerExtra]=useState(null);
@@ -1204,7 +1306,7 @@ function Dashboard({diseno='clasico',movs,setMovs,fijos,pagos,tarjetas,onNuevo,o
     <Plegable titulo="📊 Gráficos"><GraficoFinanciero movs={movs}/></Plegable>
   </>;
   const envolver=(contenido,flotantes,pb)=><div style={{flex:1,minHeight:0,display:'flex',flexDirection:'column',position:'relative'}}>
-    <div style={{...S.scr,paddingBottom:pb}}>{contenido}</div>
+    <div style={{...S.scr,paddingBottom:pb}}>{setMovs&&<div style={{padding:'12px 14px 0'}}><ComidaDiaria movs={movs} setMovs={setMovs}/></div>}{contenido}</div>
     {flotantes}
     {pagoSheet}
   </div>;
@@ -1374,6 +1476,7 @@ function Dashboard({diseno='clasico',movs,setMovs,fijos,pagos,tarjetas,onNuevo,o
 
   return<div style={S.scr}>
     <div style={{padding:'14px 14px 0'}}>
+      {setMovs&&<div style={{marginBottom:12}}><ComidaDiaria movs={movs} setMovs={setMovs}/></div>}
       <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginBottom:12}}>
         <div onClick={onVerIngresos} style={{...S.card2,cursor:'pointer',borderColor:'var(--sborder)',background:'#f0fdf4'}}>
           <div style={{fontSize:9,color:'#166534',fontWeight:700,marginBottom:3,textTransform:'uppercase',letterSpacing:'0.05em'}}>↑ Ingresos</div>
@@ -2190,6 +2293,9 @@ function App(){
   const[fijos,setFijos,rF]=useFirestoreColl(uid,'gastosFijos',FDEF);
   const[pagos,setPagos,rP]=useFirestore(uid,'pagosFijos',[]);
   const[catsCustom,setCatsCustom]=useFirestore(uid,'categoriasCustom',{personal:[],negocio:[],ingreso:[]});
+  // Comida diaria: se carga sola cada día (ver COMIDA DIARIA arriba).
+  const[comidaAuto,setComidaAuto,rCA]=useFirestore(uid,'comidaAuto',{activo:true,ultimoDia:''});
+  useComidaDiaria({listo:!!uid&&rM&&rCA,movs,setMovs,comidaAuto,setComidaAuto,mostrarDeshacer});
   const agrCatCustom=useCallback((key,nombre)=>{
     setCatsCustom(p=>{
       const arr=p[key]||[];
