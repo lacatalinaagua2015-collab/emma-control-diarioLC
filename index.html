@@ -451,11 +451,40 @@ function useIntegracion(uid){
           return true; // no queda ninguno igual disponible: es un movimiento nuevo y real
         });
       };
-      const nuevos=filtrar(o.movsActuales||[],movs||[]);
-      if(nuevos.length===0){avisar((movs||[]).length===0?'No hay datos nuevos de La Catalina':'Todos los datos ya estaban importados (sin duplicados)',0);return;}
-      // Se vuelve a filtrar contra el estado real por si entró algo mientras tanto.
-      setMovs(prev=>{const n=filtrar(prev,nuevos);return n.length?[...prev,...n]:prev;});
-      avisar('✅ Se importaron '+nuevos.length+' registro(s) desde La Catalina',nuevos.length);
+      // Registros anulados por La Catalina (_anulado): nunca se agregan como nuevos.
+      const vivos=(movs||[]).filter(m=>!m._anulado);
+      // CAMBIOS (15/12/2026): si La Catalina volvió a mandar un registro que ya
+      // está acá (mismo id) con otros números — por ejemplo una venta fiada que
+      // se pasó a transferencia y la planilla se reenvió —, se actualiza el que
+      // ya estaba en vez de ignorarlo. Solo registros que vinieron de La
+      // Catalina y solo si lo que llega es más nuevo (_ts). Se conservan los
+      // demás datos del movimiento (categoría, fijo, notas). Si llega anulado,
+      // se saca.
+      const cambiosDe=prev=>{
+        const porId={};(movs||[]).forEach(m=>{if(m&&m.id)porId[m.id]=m;});
+        const upd={},del={};
+        prev.forEach(e=>{
+          const m=e&&e.id&&porId[e.id];
+          if(!m||e._origen!=='la_catalina')return;
+          if((Number(m._ts)||0)<=(Number(e._ts)||0))return;
+          if(m._anulado){del[e.id]=true;return;}
+          if(e.monto!==m.monto||e.fecha!==m.fecha||e.metodo!==m.metodo||e.desc!==m.desc||e.tipo!==m.tipo)
+            upd[e.id]={...e,monto:m.monto,fecha:m.fecha,metodo:m.metodo,desc:m.desc,tipo:m.tipo,_ts:m._ts};
+        });
+        return{upd,del,n:Object.keys(upd).length+Object.keys(del).length};
+      };
+      const nuevos=filtrar(o.movsActuales||[],vivos);
+      const cambiosPrev=cambiosDe(o.movsActuales||[]);
+      if(nuevos.length===0&&cambiosPrev.n===0){avisar(vivos.length===0?'No hay datos nuevos de La Catalina':'Todos los datos ya estaban importados (sin duplicados)',0);return;}
+      // Se vuelve a calcular contra el estado real por si entró algo mientras tanto.
+      setMovs(prev=>{
+        const c=cambiosDe(prev);
+        const base=c.n?prev.filter(e=>!c.del[e.id]).map(e=>c.upd[e.id]||e):prev;
+        const n=filtrar(base,nuevos);
+        return (n.length||c.n)?[...base,...n]:prev;
+      });
+      const total=nuevos.length+cambiosPrev.n;
+      avisar('✅ La Catalina: '+nuevos.length+' nuevo(s)'+(cambiosPrev.n?', '+cambiosPrev.n+' actualizado(s)':''),total);
     });
   };
   return{token,generarToken,vincularToken,desvincular,importarDesdeLC,importando,ultimaSync};
@@ -2147,7 +2176,7 @@ function App(){
     if(!manual&&Date.now()-ultImpLC.current<60000)return;
     ultImpLC.current=Date.now();
     integ.importarDesdeLC(x=>setMovsLCRef.current(x),{movsActuales:movsRef.current,onFin:n=>{
-      if(n>0)mostrarAvisoLC('✅ '+n+(n===1?' movimiento nuevo':' movimientos nuevos')+' de La Catalina');
+      if(n>0)mostrarAvisoLC('✅ '+n+(n===1?' movimiento nuevo o actualizado':' movimientos nuevos o actualizados')+' de La Catalina');
       else if(manual)mostrarAvisoLC(n===-1?'⚠️ No se pudo leer La Catalina. Revisá la conexión.':'Sin novedades de La Catalina');
     }});
   },[uid,rM,mostrarAvisoLC]);
