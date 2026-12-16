@@ -509,24 +509,19 @@ function useTema(){
 }
 
 /* ══ CONSTANTES ══ */
-/* ══ COMIDA DIARIA (15/12/2026) ══
-   Cada día se carga sola la comida: "comida", Personal, Alimentación, efectivo, con el monto que
-   más usa. Se hace al abrir la app (o al volver a ella / cambiar el día): se completan los días
-   que faltan desde la última comida cargada hasta hoy (como mucho los últimos 7). Cada registro
-   automático tiene id fijo "comida-AAAA-MM-DD", así dos dispositivos nunca la duplican, y queda
-   marcado con auto:'comida'. En "comidaAuto.ultimoDia" se anota el último día ya procesado, para
-   que si él borra una comida ("No hubo" o Deshacer) no se vuelva a cargar sola.
-   La carga manual de los demás gastos no cambia. */
+/* ══ PRECARGA DE COMIDA (15/12/2026) ══
+   Al abrir "+ Movimiento" en Egreso (gasto nuevo) viene precargado "comida" · Personal ·
+   Alimentación con su monto. El monto se elige en Fijos: por defecto (monto null) es el más
+   frecuente de sus gastos de "comida"; también puede fijar otro. Si escribe otra descripción o
+   toca "Quitar", el formulario vuelve a como era siempre. No se crea ningún gasto solo.
+   (Reemplaza a la carga automática diaria, que Guillermo pidió sacar; los gastos que ya había
+   cargado esa versión quedan como están.) */
 const COMIDA_MONTOS_BASE=[13000,16000,20000,25000];
-const DIAS_CORTO=['dom','lun','mar','mié','jue','vie','sáb'];
 const fechaISO=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 const sumarDias=(f,n)=>{const d=new Date(f+'T12:00:00');d.setDate(d.getDate()+n);return fechaISO(d);};
-const diaCorto=f=>{const d=new Date(f+'T12:00:00');return DIAS_CORTO[d.getDay()]+' '+d.getDate();};
 const esComidaDiaria=m=>!!m&&m.tipo==='gasto'&&String(m.desc||'').trim().toLowerCase()==='comida';
-const idComidaDia=f=>'comida-'+f;
-const nuevaComida=(f,monto,extra)=>({id:idComidaDia(f),tipo:'gasto',ent:'personal',desc:'comida',monto,fecha:f,metodo:'efectivo',tarjetaId:'',cat:'Alimentación',auto:'comida',...(extra||{})});
-// Montos de "comida" más usados (hasta 4). No cuentan los cargados solos que él no tocó, para
-// que el automático no se refuerce a sí mismo. Si hay menos de 4, se completa con los habituales.
+// Montos de "comida" más usados (hasta 4); no cuentan los que cargó sola la versión anterior sin
+// que él los tocara. Si hay menos de 4, se completa con los habituales.
 function montosComida(movs){
   const f={};
   (movs||[]).forEach(m=>{if(!esComidaDiaria(m)||(m.auto&&!m.montoElegido))return;const v=Math.round(Number(m.monto));if(v>0)f[v]=(f[v]||0)+1;});
@@ -535,47 +530,11 @@ function montosComida(movs){
   const lista=[...top];COMIDA_MONTOS_BASE.forEach(v=>{if(lista.length<4&&!lista.includes(v))lista.push(v);});
   return{lista:lista.sort((a,b)=>a-b),masUsado};
 }
-// Solo se carga sola a quien carga comida: al menos 3 en los últimos 30 días (igual que el worker).
+// ¿Carga comida? (al menos 3 en los últimos 30 días): a quien no carga comida no se le precarga,
+// salvo que haya fijado un monto en Fijos.
 const tieneHabitoComida=(movs,hoyF)=>{const desde=sumarDias(hoyF,-30);return(movs||[]).filter(m=>esComidaDiaria(m)&&m.fecha>=desde&&m.fecha<=hoyF).length>=3;};
-// Días sin comida desde el día siguiente a la última cargada (o al último ya procesado) hasta hoy.
-function diasComidaFaltantes(movs,ultimoDia,hoyF){
-  const conComida=new Set((movs||[]).filter(esComidaDiaria).map(m=>m.fecha));
-  let ult='';conComida.forEach(f=>{if(f<=hoyF&&f>ult)ult=f;});
-  if(ultimoDia&&ultimoDia>ult)ult=ultimoDia;
-  let desde=ult?sumarDias(ult,1):hoyF;
-  const tope=sumarDias(hoyF,-6);if(desde<tope)desde=tope;
-  const dias=[];for(let f=desde;f<=hoyF;f=sumarDias(f,1))if(!conComida.has(f))dias.push(f);
-  return dias;
-}
-// Carga sola la comida de los días que faltan. "listo" = movimientos y comidaAuto ya leídos de
-// Firestore (si no, podría cargar días que en realidad ya estaban).
-function useComidaDiaria({listo,movs,setMovs,comidaAuto,setComidaAuto,mostrarDeshacer}){
-  const[diaHoy,setDiaHoy]=useState(hoy());
-  useEffect(()=>{
-    const f=()=>setDiaHoy(hoy());
-    const t=setInterval(f,5*60000);document.addEventListener('visibilitychange',f);
-    return()=>{clearInterval(t);document.removeEventListener('visibilitychange',f);};
-  },[]);
-  const hecho=useRef('');
-  const setMovsRef=useRef(setMovs);setMovsRef.current=setMovs; // Deshacer usa siempre el setMovs más nuevo
-  useEffect(()=>{
-    if(!listo||!comidaAuto||comidaAuto.activo===false||hecho.current===diaHoy)return;
-    hecho.current=diaHoy;
-    if(!tieneHabitoComida(movs,diaHoy))return;
-    const dias=diasComidaFaltantes(movs,comidaAuto.ultimoDia,diaHoy);
-    if((comidaAuto.ultimoDia||'')<diaHoy)setComidaAuto(p=>({...p,ultimoDia:diaHoy}));
-    if(!dias.length)return;
-    const{masUsado}=montosComida(movs);
-    const nuevos=dias.map(f=>nuevaComida(f,masUsado));
-    const ids=new Set(nuevos.map(n=>n.id));
-    setMovs(p=>{
-      const ya=new Set(p.map(m=>m.id));
-      const add=nuevos.filter(n=>!ya.has(n.id)&&!p.some(m=>esComidaDiaria(m)&&m.fecha===n.fecha));
-      return add.length?[...p,...add]:p;
-    });
-    mostrarDeshacer&&mostrarDeshacer(`🍽️ Comida cargada sola: ${dias.map(diaCorto).join(', ')} (${fmt(masUsado)} c/u)`,()=>setMovsRef.current(p=>p.filter(m=>!ids.has(m.id))));
-  },[listo,diaHoy,comidaAuto&&comidaAuto.activo]);
-}
+const montoComidaPrecarga=(movs,cfg)=>(cfg&&Number(cfg.monto)>0)?Math.round(Number(cfg.monto)):montosComida(movs).masUsado;
+const precargaComidaActiva=(movs,cfg)=>(cfg&&Number(cfg.monto)>0)||tieneHabitoComida(movs,hoy());
 const CATS={negocio:['Combustible','Insumos','Sueldos','Mantenimiento','Publicidad','Servicios','Impuestos','Otros'],personal:['Alimentación','Salud','Educación','Entretenimiento','Ropa','Viajes','Hogar','Transporte','Otros'],ingreso:['La Catalina','Otro trabajo','Venta','Suscripción app','Otros']};
 const CCOLORS=['#1e3a5f','#1a472a','#4a1c40','#7c2d12','#1e3a5f','#065666','#312e81','#1c1917'];
 const FDEF=[{id:'f1',nombre:'Luz',monto:0,diaVenc:10,entidad:'personal',cat:'Servicios',activo:true},{id:'f2',nombre:'Gas',monto:0,diaVenc:15,entidad:'personal',cat:'Servicios',activo:true},{id:'f3',nombre:'Agua',monto:0,diaVenc:20,entidad:'personal',cat:'Servicios',activo:true},{id:'f4',nombre:'Teléfono',monto:0,diaVenc:10,entidad:'personal',cat:'Internet/Tel',activo:true},{id:'f5',nombre:'Seguro camioneta',monto:0,diaVenc:5,entidad:'negocio',cat:'Seguros',activo:true}];
@@ -864,7 +823,7 @@ function AuthScreen(){
 }
 
 /* ══ MODAL MOVIMIENTO (con soporte de edición) ══ */
-function ModalMov({tarjetas,fijos=[],movs=[],onGuardar,onEditar,onClose,tipoInicial,movimiento,prellenado,catsCustom={},onAddCat}){
+function ModalMov({tarjetas,fijos=[],movs=[],onGuardar,onEditar,onClose,tipoInicial,movimiento,prellenado,precargaComida=null,catsCustom={},onAddCat}){
   const esEdicion=!!movimiento;
   const esCuota=movimiento?.tipo==='cuota';
   // "prellenado" completa los campos de un movimiento NUEVO (ej: lo que se entendió por voz),
@@ -872,14 +831,18 @@ function ModalMov({tarjetas,fijos=[],movs=[],onGuardar,onEditar,onClose,tipoInic
   const base=movimiento||prellenado||{};
 
   const[tipo,setTipo]=useState(esCuota?'gasto':(base.tipo||tipoInicial||'gasto'));
-  const[ent,setEnt]=useState(base.ent||'negocio');
-  const[desc,setDesc]=useState(base.desc||'');
-  const[monto,setMonto]=useState(esCuota?(base.montoTotal||''):(base.monto||''));
+  // Precarga de comida: solo en un Egreso NUEVO (no al editar ni con datos de voz).
+  const conPrecarga=!esEdicion&&!prellenado&&!!precargaComida&&tipo==='gasto';
+  const[precarga,setPrecarga]=useState(conPrecarga);
+  const tocado=useRef({ent:false,cat:false,monto:false}); // lo que él cambió a mano después de la precarga
+  const[ent,setEnt]=useState(conPrecarga?'personal':(base.ent||'negocio'));
+  const[desc,setDesc]=useState(conPrecarga?'comida':(base.desc||''));
+  const[monto,setMonto]=useState(conPrecarga?String(precargaComida.monto):(esCuota?(base.montoTotal||''):(base.monto||'')));
   const[fecha,setFecha]=useState(base.fecha||hoy());
   const[metodo,setMetodo]=useState(base.metodo||'efectivo');
   const[tid,setTid]=useState(base.tarjetaId||tarjetas[0]?.id||'');
   const[cuotas,setCuotas]=useState(base.cuotas||1);
-  const[cat,setCat]=useState(base.cat||'');
+  const[cat,setCat]=useState(conPrecarga?'Alimentación':(base.cat||''));
   const[catOtros,setCatOtros]=useState('');
   const[vinculoFijo,setVinculoFijo]=useState(base.fijoId||'');
 
@@ -923,6 +886,7 @@ function ModalMov({tarjetas,fijos=[],movs=[],onGuardar,onEditar,onClose,tipoInic
   // solo en un gasto NUEVO — si se está editando uno que ya tenía sus propios datos, no se pisan).
   const cambiarDesc=v=>{
     setDesc(v);
+    if(precarga&&!String(v).toLowerCase().includes('comid'))quitarPrecarga(false,v);
     if(tipo!=='gasto'||esCuota||esCompraEnCuotas)return;
     // Con texto muy corto (1-2 letras, mientras se está recién empezando a escribir) casi
     // cualquier nombre de fijo "contiene" esa letra y daría un match falso (ej: escribir "c"
@@ -949,10 +913,24 @@ function ModalMov({tarjetas,fijos=[],movs=[],onGuardar,onEditar,onClose,tipoInic
     }
   };
 
+  const saltarResetCat=useRef(conPrecarga);
   useEffect(()=>{
+    if(saltarResetCat.current){saltarResetCat.current=false;return;}
     // Solo resetear la categoría si es un movimiento NUEVO (no edición)
     if(!esEdicion){setCat(cats[0]||'');setCatOtros('');}
   },[tipo,ent]);
+  // Sacar la precarga y volver al formulario de siempre. "manual" = tocó Quitar (borra todo lo
+  // precargado); si no, es porque escribió otra cosa o pasó a Ingreso, y solo se deshace lo que él
+  // no cambió a mano.
+  const quitarPrecarga=(manual,descNueva)=>{
+    setPrecarga(false);
+    if(manual)setDesc('');else if(descNueva===undefined&&String(desc).trim().toLowerCase()==='comida')setDesc('');
+    if(manual||!tocado.current.monto)setMonto('');
+    const entDef=base.ent||'negocio';
+    if((manual||!tocado.current.ent)&&ent!==entDef)setEnt(entDef); // al cambiar la entidad se resetea la categoría
+    else if(manual||!tocado.current.cat){setCat(cats[0]||'');setCatOtros('');}
+  };
+  useEffect(()=>{if(precarga&&tipo!=='gasto')quitarPrecarga(false);},[tipo]);
 
   const guardar=()=>{
     if(!desc.trim())return alert('Escribí una descripción');
@@ -1006,8 +984,18 @@ function ModalMov({tarjetas,fijos=[],movs=[],onGuardar,onEditar,onClose,tipoInic
     {/* Tipo y entidad — solo si NO es cuota */}
     {!esCuota&&<>
       <div style={{marginBottom:12}}><Toggle opts={[['gasto','💸 Gasto'],['ingreso','💰 Ingreso']]} val={tipo} onChange={setTipo} cm={{gasto:'var(--danger)',ingreso:'var(--success)'}}/></div>
-      <div style={{marginBottom:12}}><Toggle opts={[['personal','👤 Personal'],['negocio','🏭 Negocio']]} val={ent} onChange={setEnt} cm={{personal:'var(--pers)',negocio:'var(--neg)'}}/></div>
+      <div style={{marginBottom:12}}><Toggle opts={[['personal','👤 Personal'],['negocio','🏭 Negocio']]} val={ent} onChange={v=>{tocado.current.ent=true;setEnt(v);}} cm={{personal:'var(--pers)',negocio:'var(--neg)'}}/></div>
     </>}
+
+    {/* Precarga de comida: aviso con el detalle y un botón para quitarla */}
+    {precarga&&tipo==='gasto'&&<div style={{display:'flex',alignItems:'center',gap:10,background:'var(--pdim)',border:'1.5px solid var(--primary)',borderRadius:12,padding:'8px 12px',marginBottom:12}}>
+      <span aria-hidden="true" style={{fontSize:20}}>🍽️</span>
+      <div style={{flex:1,minWidth:0}}>
+        <div style={{fontSize:13,fontWeight:800,color:'var(--text)'}}>Comida precargada · {fmt(precargaComida.monto)}</div>
+        <div style={{fontSize:11,fontWeight:600,color:'var(--t2)'}}>Personal · Alimentación · el monto se cambia en Fijos</div>
+      </div>
+      <button type="button" onClick={()=>quitarPrecarga(true)} style={{background:'var(--card)',border:'1px solid var(--border)',color:'var(--text)',borderRadius:10,padding:'7px 10px',fontSize:12,fontWeight:700,cursor:'pointer',whiteSpace:'nowrap'}}>Quitar ✕</button>
+    </div>}
 
     {/* Chip de entidad para cuotas (solo lectura) */}
     {esCuota&&<div style={{marginBottom:12}}><ChipP t={movimiento.ent}/></div>}
@@ -1029,7 +1017,7 @@ function ModalMov({tarjetas,fijos=[],movs=[],onGuardar,onEditar,onClose,tipoInic
     {/* Monto — solo si NO es cuota */}
     {!esCuota&&<>
       <label style={S.lbl}>Monto $</label>
-      <input style={{...S.inpR,marginBottom:12}} type="number" inputMode="numeric" value={monto} onChange={e=>setMonto(e.target.value)} placeholder="0"/>
+      <input style={{...S.inpR,marginBottom:12}} type="number" inputMode="numeric" value={monto} onChange={e=>{tocado.current.monto=true;setMonto(e.target.value);}} placeholder="0"/>
     </>}
 
     {/* Fecha — solo si NO es cuota */}
@@ -1039,7 +1027,7 @@ function ModalMov({tarjetas,fijos=[],movs=[],onGuardar,onEditar,onClose,tipoInic
     </>}
 
     <label style={S.lbl}>Categoría</label>
-    <select style={{...S.inp,marginBottom:cat==='Otros'?8:12}} value={cat} onChange={e=>{setCat(e.target.value);if(e.target.value!=='Otros')setCatOtros('');}}>
+    <select style={{...S.inp,marginBottom:cat==='Otros'?8:12}} value={cat} onChange={e=>{tocado.current.cat=true;setCat(e.target.value);if(e.target.value!=='Otros')setCatOtros('');}}>
       {cats.map(c=><option key={c} value={c}>{c}</option>)}
     </select>
     {cat==='Otros'&&<input style={{...S.inp,marginBottom:12}} value={catOtros} onChange={e=>setCatOtros(e.target.value)} placeholder="Escribí la nueva categoría" autoFocus/>}
@@ -1168,45 +1156,6 @@ function GraficoFinanciero({movs}){
   </div>;
 }
 
-/* Recuadro "Comida del día" del inicio: muestra la comida de anteayer, ayer y hoy (cargada sola)
-   y deja cambiar el monto con un toque, o sacarla si ese día no hubo. */
-function ComidaDiaria({movs,setMovs}){
-  const hoyF=hoy();
-  const{lista,masUsado}=useMemo(()=>montosComida(movs),[movs]);
-  const dias=[sumarDias(hoyF,-2),sumarDias(hoyF,-1),hoyF];
-  const porDia={};
-  (movs||[]).forEach(m=>{if(esComidaDiaria(m)&&dias.includes(m.fecha)&&!porDia[m.fecha])porDia[m.fecha]=m;});
-  const[sel,setSel]=useState(hoyF);
-  const actual=porDia[sel];
-  const montos=actual&&!lista.includes(Math.round(actual.monto))?[...lista,Math.round(actual.monto)].sort((a,b)=>a-b):lista;
-  const elegir=v=>{
-    if(actual)setMovs(p=>p.map(m=>m.id===actual.id?{...m,monto:v,montoElegido:true}:m));
-    else setMovs(p=>p.some(m=>m.id===idComidaDia(sel))?p:[...p,nuevaComida(sel,v,{montoElegido:true})]);
-  };
-  if(!tieneHabitoComida(movs,hoyF))return null; // quien no carga comida no ve el recuadro
-  const noHubo=()=>{if(actual&&window.confirm(`¿Sacar la comida del ${diaCorto(sel)} (${fmt(actual.monto)})?`))setMovs(p=>p.filter(m=>m.id!==actual.id));};
-  const btn=on=>({border:`1.5px solid ${on?'var(--primary)':'var(--border)'}`,background:on?'var(--pdim)':'var(--card2)',color:'var(--text)',borderRadius:10,cursor:'pointer',lineHeight:1.15});
-  return<div style={{background:'var(--card)',border:'1px solid var(--border)',borderRadius:14,padding:'10px 12px'}}>
-    <div style={{display:'flex',alignItems:'baseline',justifyContent:'space-between',gap:8,marginBottom:8}}>
-      <span style={{fontSize:14,fontWeight:800,color:'var(--text)'}}>🍽️ Comida del día</span>
-      <span style={{fontSize:11,fontWeight:600,color:'var(--t2)'}}>Personal · Alimentación</span>
-    </div>
-    <div style={{display:'flex',gap:6,marginBottom:8}}>
-      {dias.map(f=>{const m=porDia[f];return<button key={f} type="button" onClick={()=>setSel(f)} style={{...btn(sel===f),flex:1,padding:'5px 4px',minHeight:40}}>
-        <div style={{fontSize:12,fontWeight:700}}>{f===hoyF?'Hoy':diaCorto(f).replace(/^./,c=>c.toUpperCase())}</div>
-        <div style={{fontFamily:'var(--fn)',fontSize:12,fontWeight:800,color:m?'var(--text)':'var(--t2)'}}>{m?fmt(m.monto):'sin cargar'}</div>
-      </button>;})}
-    </div>
-    <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
-      {montos.map(v=>{const on=!!actual&&Math.round(actual.monto)===v;return<button key={v} type="button" onClick={()=>elegir(v)} title={v===masUsado?'El más usado':''} style={{...btn(on),flex:'1 0 auto',minHeight:36,padding:'5px 8px',fontFamily:'var(--fn)',fontSize:13,fontWeight:800}}>{v===masUsado?'★ ':''}{fmt(v)}</button>;})}
-    </div>
-    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,marginTop:7}}>
-      <span style={{fontSize:11,color:'var(--t2)',fontWeight:600}}>{actual?(actual.auto&&!actual.montoElegido?`Cargada sola con el más usado (★). Tocá otro monto para cambiarla.`:'Tocá otro monto para cambiarla.'):'Tocá un monto para cargarla.'}</span>
-      {actual&&<button type="button" onClick={noHubo} style={{background:'none',border:'none',color:'var(--danger)',fontSize:12,fontWeight:700,cursor:'pointer',whiteSpace:'nowrap',padding:'4px 0'}}>No hubo ✕</button>}
-    </div>
-  </div>;
-}
-
 function Dashboard({diseno='clasico',movs,setMovs,fijos,pagos,tarjetas,onNuevo,onVoz,onVerTarjetas,onVerConfig,onVerIngresos,onVerEgresos,onVerArqueo,onVerFijos}){
   const[slide,setSlide]=useState(0);
   const[verExtra,setVerExtra]=useState(null);
@@ -1310,7 +1259,7 @@ function Dashboard({diseno='clasico',movs,setMovs,fijos,pagos,tarjetas,onNuevo,o
     <Plegable titulo="📊 Gráficos"><GraficoFinanciero movs={movs}/></Plegable>
   </>;
   const envolver=(contenido,flotantes,pb)=><div style={{flex:1,minHeight:0,display:'flex',flexDirection:'column',position:'relative'}}>
-    <div style={{...S.scr,paddingBottom:pb}}>{setMovs&&<div style={{padding:'12px 14px 0'}}><ComidaDiaria movs={movs} setMovs={setMovs}/></div>}{contenido}</div>
+    <div style={{...S.scr,paddingBottom:pb}}>{contenido}</div>
     {flotantes}
     {pagoSheet}
   </div>;
@@ -1342,12 +1291,18 @@ function Dashboard({diseno='clasico',movs,setMovs,fijos,pagos,tarjetas,onNuevo,o
         </div>
       </div>
       <div style={{display:'grid',gridTemplateColumns:'repeat(3,minmax(0,1fr))',gap:10,marginTop:18}}>
-        {tiles.map(t=><button key={t.l} onClick={t.on} style={{border:'none',borderRadius:20,background:t.bg,color:t.c,minHeight:92,padding:12,display:'flex',flexDirection:'column',justifyContent:'space-between',alignItems:'flex-start',textAlign:'left'}}>
-          <Ico n={t.ic} s={22}/>
-          <div style={{minWidth:0,width:'100%'}}>
-            <div style={{fontSize:12,fontWeight:600,color:'var(--text)'}}>{t.l}</div>
-            {t.v&&<div style={{fontFamily:'var(--fn)',fontSize:14,fontWeight:800,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{t.v}</div>}
+        {/* Ingresos / Egresos / Arqueo (15/12/2026): flecha y título en la misma línea, el número
+            grande ocupando el resto (se ajusta al ancho según la cantidad de dígitos) y fondo sólido
+            (el color del recuadro mezclado con el de la tarjeta; si el navegador no sabe mezclar,
+            queda el color de la tarjeta, también sólido). */}
+        {tiles.map(t=><button key={t.l} onClick={t.on} style={{border:'none',borderRadius:20,backgroundColor:'var(--card)',backgroundImage:`linear-gradient(color-mix(in srgb, ${t.c} 16%, var(--card)),color-mix(in srgb, ${t.c} 16%, var(--card)))`,color:t.c,minHeight:104,padding:'10px 10px 12px',display:'flex',flexDirection:'column',alignItems:'stretch',textAlign:'left',gap:6}}>
+          <div style={{display:'flex',alignItems:'center',gap:5,minWidth:0}}>
+            <Ico n={t.ic} s={18}/>
+            <span style={{fontSize:13,fontWeight:700,color:'var(--text)',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{t.l}</span>
           </div>
+          {t.v&&<div style={{flex:1,display:'flex',alignItems:'center',containerType:'inline-size',minWidth:0}}>
+            <span style={{fontFamily:'var(--fn)',fontWeight:800,lineHeight:1.05,letterSpacing:'-0.02em',whiteSpace:'nowrap',fontSize:`min(30px, calc(100cqw / ${(String(t.v).length*0.6).toFixed(2)}))`}}>{t.v}</span>
+          </div>}
         </button>)}
       </div>
       <div style={{display:'grid',gridTemplateColumns:'repeat(3,minmax(0,1fr))',gap:10,marginTop:10}}>
@@ -1480,7 +1435,6 @@ function Dashboard({diseno='clasico',movs,setMovs,fijos,pagos,tarjetas,onNuevo,o
 
   return<div style={S.scr}>
     <div style={{padding:'14px 14px 0'}}>
-      {setMovs&&<div style={{marginBottom:12}}><ComidaDiaria movs={movs} setMovs={setMovs}/></div>}
       <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginBottom:12}}>
         <div onClick={onVerIngresos} style={{...S.card2,cursor:'pointer',borderColor:'var(--sborder)',background:'#f0fdf4'}}>
           <div style={{fontSize:9,color:'#166534',fontWeight:700,marginBottom:3,textTransform:'uppercase',letterSpacing:'0.05em'}}>↑ Ingresos</div>
@@ -1862,7 +1816,29 @@ function Tarjetas({tarjetas,movs,onAgregar,onEditar,onEliminar,onSaldarCuota,onE
 }
 
 /* ══ GASTOS FIJOS ══ */
-function GastosFijos({fijos,movs,setMovs,onAgregar,onEditar,onEliminar,mostrarDeshacer}){
+/* Fijos → monto de la comida que se precarga en "+ Movimiento > Egreso". */
+function ComidaPrecargaFijos({movs,cfg,setCfg}){
+  const{lista,masUsado}=montosComida(movs);
+  const fijo=Number(cfg&&cfg.monto)>0?Math.round(Number(cfg.monto)):null;
+  const actual=fijo||masUsado;
+  const montos=fijo&&!lista.includes(fijo)?[...lista,fijo].sort((a,b)=>a-b):lista;
+  const elegir=v=>setCfg(p=>({...(p||{}),monto:v===masUsado?null:v})); // el más frecuente = automático
+  const otro=()=>{const v=window.prompt('Monto de la comida ($):',actual);if(v===null)return;const n=Math.round(Number(String(v).replace(/[^0-9]/g,'')));if(n>0)setCfg(p=>({...(p||{}),monto:n}));};
+  const btn=on=>({flex:'1 0 auto',minHeight:36,padding:'5px 8px',borderRadius:10,border:`1.5px solid ${on?'var(--primary)':'var(--border)'}`,background:on?'var(--pdim)':'var(--card2)',color:'var(--text)',fontFamily:'var(--fn)',fontSize:13,fontWeight:800,cursor:'pointer'});
+  return<div style={{background:'var(--card)',border:'1px solid var(--border)',borderRadius:14,padding:'10px 12px',marginBottom:14}}>
+    <div style={{display:'flex',alignItems:'baseline',justifyContent:'space-between',gap:8,marginBottom:8}}>
+      <span style={{fontSize:14,fontWeight:800,color:'var(--text)'}}>🍽️ Comida en Egreso</span>
+      <span style={{fontSize:11,fontWeight:600,color:'var(--t2)'}}>Personal · Alimentación</span>
+    </div>
+    <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+      {montos.map(v=><button key={v} type="button" onClick={()=>elegir(v)} title={v===masUsado?'El más frecuente (automático)':''} style={btn(v===actual)}>{v===masUsado?'★ ':''}{fmt(v)}</button>)}
+      <button type="button" onClick={otro} style={{...btn(false),fontFamily:'inherit',fontSize:12,fontWeight:700}}>Otro…</button>
+    </div>
+    <div style={{fontSize:11,color:'var(--t2)',fontWeight:600,marginTop:7}}>{fijo?`Fijo en ${fmt(fijo)}. Tocá ★ para volver al más frecuente.`:'Automático: el más frecuente de tus comidas (★). Tocá otro para fijarlo.'}</div>
+  </div>;
+}
+
+function GastosFijos({fijos,movs,setMovs,onAgregar,onEditar,onEliminar,mostrarDeshacer,comidaPrecarga,setComidaPrecarga}){
   const mes=mk(hoy());const[filtro,setFiltro]=useState('todos');
   const[ignorados,setIgnorados]=useState(()=>new Set());
   const pagado=f=>fijoPagado(f,movs,mes);
@@ -1932,6 +1908,7 @@ function GastosFijos({fijos,movs,setMovs,onAgregar,onEditar,onEliminar,mostrarDe
       <button onClick={onAgregar} style={{...S.btn,background:'var(--primary)',color:'#fff',border:'none',fontWeight:700}}>+ Agregar</button>
     </div>
     <div style={{padding:'14px 14px 0'}}>
+      {setComidaPrecarga&&<ComidaPrecargaFijos movs={movs} cfg={comidaPrecarga} setCfg={setComidaPrecarga}/>}
       <div style={{display:'flex',gap:8,marginBottom:14}}>
         {[['Total',totF,'var(--text)'],['Pagado',totP,'#16a34a'],['Pendiente',totPend,'#d97706']].map(([l,v,c])=><div key={l} style={{flex:1,...S.card2,textAlign:'center',padding:'10px 6px'}}>
           <div style={{fontSize:9,color:'var(--t2)',marginBottom:3,fontWeight:700,textTransform:'uppercase',letterSpacing:'0.04em'}}>{l}</div>
@@ -2297,9 +2274,8 @@ function App(){
   const[fijos,setFijos,rF]=useFirestoreColl(uid,'gastosFijos',FDEF);
   const[pagos,setPagos,rP]=useFirestore(uid,'pagosFijos',[]);
   const[catsCustom,setCatsCustom]=useFirestore(uid,'categoriasCustom',{personal:[],negocio:[],ingreso:[]});
-  // Comida diaria: se carga sola cada día (ver COMIDA DIARIA arriba).
-  const[comidaAuto,setComidaAuto,rCA]=useFirestore(uid,'comidaAuto',{activo:true,ultimoDia:''});
-  useComidaDiaria({listo:!!uid&&rM&&rCA,movs,setMovs,comidaAuto,setComidaAuto,mostrarDeshacer});
+  // Precarga de comida en Egreso: monto elegido en Fijos (null = el más frecuente).
+  const[comidaPrecarga,setComidaPrecarga]=useFirestore(uid,'comidaPrecarga',{monto:null});
   const agrCatCustom=useCallback((key,nombre)=>{
     setCatsCustom(p=>{
       const arr=p[key]||[];
@@ -2599,7 +2575,7 @@ function App(){
     case'ingresos':return<DetalleIngresos movs={movs} onNuevo={t=>abrirMov(t)} onEditar={abrirEditMov} onEliminar={delMov} onVolver={()=>setPant('dashboard')}/>;
     case'egresos':return<DetalleEgresos movs={movs} tarjetas={tarj} onNuevo={t=>abrirMov(t)} onEditar={abrirEditMov} onEliminar={delMov} onVolver={()=>setPant('dashboard')}/>;
     case'tarjetas':return<Tarjetas tarjetas={tarj} movs={movs} onAgregar={()=>{setETarj(null);setMTarj(true);}} onEditar={t=>{setETarj(t);setMTarj(true);}} onEliminar={delTarj} onSaldarCuota={id=>{if(window.confirm('¿Marcar esta cuota como saldada? Va a desaparecer de la deuda.'))setMovs(p=>p.map(m=>m.id===id?{...m,saldada:true}:m));}} onPagarCuota={c=>{if(!window.confirm('¿Confirmás el pago de una cuota de "'+(c.desc||'Cuota')+'" ('+fmt(c.montoCuota)+')? Se registra como gasto.'))return;setMovs(p=>[...p,{id:uid2(),tipo:'gasto',desc:(c.desc||'Cuota')+' (cuota)',monto:c.montoCuota,fecha:hoy(),cat:'Tarjeta',ent:c.ent||'personal',cuotaId:c.id}]);}} onEliminarCuota={delMov}/>;
-    case'fijos':return<GastosFijos fijos={fijos} movs={movs} setMovs={setMovs} onAgregar={()=>{setEFijo(null);setMFijo(true);}} onEditar={f=>{setEFijo(f);setMFijo(true);}} onEliminar={delFijo} mostrarDeshacer={mostrarDeshacer}/>;
+    case'fijos':return<GastosFijos fijos={fijos} movs={movs} setMovs={setMovs} onAgregar={()=>{setEFijo(null);setMFijo(true);}} onEditar={f=>{setEFijo(f);setMFijo(true);}} onEliminar={delFijo} mostrarDeshacer={mostrarDeshacer} comidaPrecarga={comidaPrecarga} setComidaPrecarga={setComidaPrecarga}/>;
     case'mas':return<Dashboard diseno="mas" movs={movs} setMovs={setMovs} fijos={fijos} pagos={pagos} tarjetas={tarj} onNuevo={t=>abrirMov(typeof t==='string'?t:null)} onVoz={iniciarVoz}/>;
     case'arqueo':return<Arqueo movs={movs} pagos={pagos} onVolver={()=>setPant('dashboard')}/>;
     case'config':return<Config user={user} onCerrarSesion={cerrarSesion} tema={tema} setTema={setTema} diseno={diseno} setDiseno={setDiseno} esc={esc} setEsc={setEsc} integracion={integracion} onSyncLC={()=>syncLC(true)} onExportar={exportarDatos} onImportar={importarDatos} onLimpiar={limpiarDatos}/>;
@@ -2641,6 +2617,7 @@ function App(){
         tipoInicial={tipoMov}
         movimiento={eMovActual}
         prellenado={movPrefill}
+        precargaComida={!eMovActual&&!movPrefill&&precargaComidaActiva(movs,comidaPrecarga)?{monto:montoComidaPrecarga(movs,comidaPrecarga)}:null}
         catsCustom={catsCustom}
         onAddCat={agrCatCustom}
         onClose={()=>{setMMov(false);setTipoMov(null);setEMovActual(null);setMovPrefill(null);}}
