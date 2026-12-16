@@ -1185,7 +1185,7 @@ function Dashboard({diseno='clasico',movs,setMovs,fijos,pagos,tarjetas,onNuevo,o
     const base={id:uid2(),tipo:'gasto',monto,fecha,metodo,tarjetaId:''};
     const nuevo=v.fijo
       ?{...base,desc:v.fijo.nombre,cat:v.fijo.cat||'Gasto fijo',ent:v.fijo.entidad||'personal',fijoId:v.fijo.id,fijoMes:mesK}
-      :{...base,desc:(v.cuota.desc||'Cuota')+' (cuota)',cat:'Tarjeta',ent:v.cuota.ent||'personal',cuotaId:v.cuota.id};
+      :{...base,desc:(v.cuota.desc||'Cuota')+' (cuota)',cat:catCuota(v.cuota),ent:v.cuota.ent||'personal',cuotaId:v.cuota.id};
     setMovs(p=>[...p,nuevo]);setPagoV(null);
   };
   const mesK=mk(hoy());
@@ -1756,11 +1756,138 @@ function Movimientos({movs,onNuevo,onEliminar,onEditar}){
 }
 
 /* ══ TARJETAS ══ */
-function Tarjetas({tarjetas,movs,onAgregar,onEditar,onEliminar,onSaldarCuota,onEliminarCuota,onPagarCuota}){
+/* ══ MERCADO PAGO (15/12/2026) ══
+   Bloque fijo arriba de Tarjetas: lo que se paga este mes y lo que queda en total, dos botones
+   (Compra en cuotas / Préstamo) que abren un formulario corto, y la lista con avance de cada una.
+   Se guarda igual que una compra en cuotas de tarjeta (tipo 'cuota', tarjetaId 'mercadopago',
+   vencimientos mes a mes), así la deuda, los vencimientos del inicio, Egresos y Pagar funcionan igual.
+   mpTipo: 'compra' | 'prestamo'. Una compra puede tener varios productos (productos:[{nombre,monto}]);
+   ml:true = compra de Mercado Libre. */
+const MP_ID='mercadopago';
+const MP_COLOR='#009ee3';
+const catCuota=c=>c&&c.mpTipo==='prestamo'?'Préstamo':'Tarjeta';
+function CargaMP({tipo,onGuardar,onCancelar}){
+  const esPrest=tipo==='prestamo';
+  const primera=(()=>{const d=new Date(hoy()+'T12:00:00');d.setMonth(d.getMonth()+1);return fechaISO(d);})();
+  const[d,sd]=useState({prods:[{n:'',m:''}],ml:false,desc:'',total:'',totalTocado:false,cuotas:'',cuota:'',cuotaTocada:false,primera,ent:'personal'});
+  // Total = suma de los precios de los productos (si los puso) y cada cuota = total ÷ cuotas,
+  // salvo que él haya escrito esos montos a mano (intereses, envío, etc.).
+  const recalc=n=>{const sum=n.prods.reduce((a,p)=>a+(Number(p.m)||0),0);
+    if(!n.totalTocado&&sum>0)n.total=String(Math.round(sum));
+    if(!n.cuotaTocada){const t=Number(n.total),c=Number(n.cuotas);n.cuota=t>0&&c>0?String(Math.round(t/c)):'';}
+    return n;};
+  const set=(k,v)=>sd(p=>{const n={...p,[k]:v};if(k==='total')n.totalTocado=v!=='';if(k==='cuota')n.cuotaTocada=v!=='';return recalc(n);});
+  const setProd=(i,k,v)=>sd(p=>recalc({...p,prods:p.prods.map((x,j)=>j===i?{...x,[k]:v}:x)}));
+  const addProd=()=>sd(p=>({...p,prods:[...p.prods,{n:'',m:''}]}));
+  const delProd=i=>sd(p=>recalc({...p,prods:p.prods.filter((_,j)=>j!==i)}));
+  const t=Number(d.total),c=Math.round(Number(d.cuotas)),q=Math.round(Number(d.cuota));
+  const guardar=()=>{
+    const productos=d.prods.filter(p=>p.n.trim()).map(p=>({nombre:p.n.trim(),monto:Math.round(Number(p.m))||0}));
+    if(!esPrest&&!productos.length)return alert('Escribí al menos un producto');
+    if(!(t>0))return alert('Ingresá el monto total');
+    if(!(c>=1))return alert('Ingresá la cantidad de cuotas');
+    if(!(q>0))return alert('Ingresá el monto de cada cuota');
+    if(!d.primera)return alert('Elegí la fecha de la primera cuota');
+    const venc=Array.from({length:c},(_,i)=>{const x=new Date(d.primera+'T12:00:00');x.setMonth(x.getMonth()+i);return fechaISO(x);});
+    const desc=esPrest?(d.desc.trim()||'Préstamo Mercado Pago')
+      :productos[0].nombre+(productos.length>1?' y '+(productos.length-1)+' más':'')+(d.ml?' (Mercado Libre)':'');
+    onGuardar({id:uid2(),tipo:'cuota',ent:d.ent,desc,montoTotal:Math.round(t),cuotas:c,montoCuota:q,tarjetaId:MP_ID,fecha:hoy(),cat:esPrest?'Préstamo':'Tarjeta',venc,mpTipo:tipo,...(esPrest?{}:{productos,ml:d.ml})});
+  };
+  const inp={...S.inpR,padding:'9px 10px',fontSize:15};
+  const lbl={...S.lbl,marginBottom:3};
+  return<div style={{...S.card,marginTop:8,borderTop:'3px solid '+MP_COLOR}}>
+    <div style={{fontSize:13,fontWeight:800,color:'var(--text)',marginBottom:8}}>{esPrest?'💵 Nuevo préstamo':'🛒 Nueva compra en cuotas'}</div>
+    {esPrest
+      ?<input style={{...S.inp,padding:'9px 10px',fontSize:15,marginBottom:8}} value={d.desc} onChange={e=>set('desc',e.target.value)} placeholder="Nombre (opcional)"/>
+      :<div style={{marginBottom:8}}>
+        <label style={lbl}>Productos{d.prods.length>1?' ('+d.prods.length+')':''}</label>
+        {d.prods.map((p,i)=><div key={i} style={{display:'flex',gap:6,marginBottom:6}}>
+          <input style={{...S.inp,padding:'9px 10px',fontSize:15,flex:1,minWidth:0}} value={p.n} onChange={e=>setProd(i,'n',e.target.value)} placeholder={i===0?'Ej: Heladera':'Otro producto'}/>
+          <input style={{...inp,width:96,flexShrink:0}} type="number" inputMode="numeric" value={p.m} onChange={e=>setProd(i,'m',e.target.value)} placeholder="$ (opc.)"/>
+          {d.prods.length>1&&<button type="button" onClick={()=>delProd(i)} style={{...S.btn,padding:'6px 9px',color:'#dc2626',flexShrink:0}}>✕</button>}
+        </div>)}
+        <div style={{display:'flex',gap:6}}>
+          <button type="button" onClick={addProd} style={{...S.btn,flex:1,fontSize:12,padding:'7px 8px',fontWeight:700,color:MP_COLOR}}>+ Otro producto</button>
+          <button type="button" onClick={()=>set('ml',!d.ml)} style={{...S.btn,flex:1,fontSize:12,padding:'7px 8px',fontWeight:700,background:d.ml?'#fff159':'var(--card2)',color:d.ml?'#2d3277':'var(--t2)',border:d.ml?'1.5px solid #e6d800':'0.5px solid var(--border)'}}>{d.ml?'✓ ':''}Mercado Libre</button>
+        </div>
+      </div>}
+    <div style={{display:'grid',gridTemplateColumns:'minmax(0,1.3fr) minmax(0,0.7fr) minmax(0,1fr)',gap:6,marginBottom:8}}>
+      <div><label style={lbl}>{esPrest?'Pedido $':'Total $'}</label><input style={inp} type="number" inputMode="numeric" value={d.total} onChange={e=>set('total',e.target.value)} placeholder="0"/></div>
+      <div><label style={lbl}>Cuotas</label><input style={inp} type="number" inputMode="numeric" min={1} value={d.cuotas} onChange={e=>set('cuotas',e.target.value)} placeholder="12"/></div>
+      <div><label style={lbl}>Cada cuota $</label><input style={inp} type="number" inputMode="numeric" value={d.cuota} onChange={e=>set('cuota',e.target.value)} placeholder="0"/></div>
+    </div>
+    <div style={{display:'grid',gridTemplateColumns:'minmax(0,1fr) minmax(0,1fr)',gap:6,marginBottom:8,alignItems:'end'}}>
+      <div><label style={lbl}>1ª cuota</label><input style={{...S.inp,padding:'9px 10px',fontSize:14}} type="date" value={d.primera} onChange={e=>set('primera',e.target.value)}/></div>
+      <Toggle opts={[['personal','👤 Pers.'],['negocio','🏭 Neg.']]} val={d.ent} onChange={v=>set('ent',v)} cm={{personal:'var(--pers)',negocio:'var(--neg)'}}/>
+    </div>
+    {c>=1&&q>0&&<div style={{fontSize:12,fontWeight:600,color:'var(--text)',background:'var(--card2)',borderRadius:10,padding:'7px 10px',marginBottom:8}}>
+      {c} {c===1?'cuota':'cuotas'} de {fmt(q)} = <b>{fmt(c*q)}</b>{t>0&&c*q!==Math.round(t)?<span style={{color:'var(--t2)'}}> ({c*q>t?'+':'−'}{fmt(Math.abs(c*q-Math.round(t)))} vs. {esPrest?'lo pedido':'el total'})</span>:null}
+    </div>}
+    <div style={{display:'flex',gap:6}}>
+      <button type="button" onClick={onCancelar} style={{...S.btn,flex:1,minHeight:42}}>Cancelar</button>
+      <button type="button" onClick={guardar} style={{...S.btn,flex:2,minHeight:42,background:MP_COLOR,color:'#fff',border:'none',fontWeight:700}}>Guardar {esPrest?'préstamo':'compra'}</button>
+    </div>
+  </div>;
+}
+function SeccionMP({movs,onNuevaCuota,onPagarCuota,onSaldarCuota,onEliminarCuota}){
+  const mes=mk(hoy());
+  const[carga,setCarga]=useState(null); // 'compra' | 'prestamo' | null
+  const[ver,setVer]=useState(null);     // compra con la lista de productos abierta
+  const items=useMemo(()=>movs.filter(m=>m.tipo==='cuota'&&m.tarjetaId===MP_ID&&!m.saldada).map(m=>{
+    const v=m.venc||[];const n=v.length||m.cuotas||1;const rest=v.filter(x=>dh(x)>=0).length;const pag=n-rest;
+    return{...m,n,rest,pag,actual:Math.min(pag+1,n),falta:rest*m.montoCuota,esteMes:v.some(x=>mk(x)===mes)};
+  }).filter(m=>m.rest>0).sort((a,b)=>(a.venc[a.pag]||'').localeCompare(b.venc[b.pag]||'')),[movs,mes]);
+  const esteMes=items.filter(m=>m.esteMes).reduce((a,m)=>a+m.montoCuota,0);
+  const queda=items.reduce((a,m)=>a+m.falta,0);
+  const bTipo=on=>({...S.btn,flex:1,minHeight:42,fontWeight:700,fontSize:13,background:on?MP_COLOR:'var(--card)',color:on?'#fff':MP_COLOR,border:'1.5px solid '+MP_COLOR});
+  const chip=(txt,bg,c)=><span style={{fontSize:10,fontWeight:800,padding:'2px 7px',borderRadius:20,background:bg,color:c,flexShrink:0}}>{txt}</span>;
+  return<div style={{marginBottom:14}}>
+    <div style={{background:MP_COLOR,borderRadius:16,padding:'14px 18px',position:'relative',overflow:'hidden'}}>
+      <div style={{position:'absolute',right:-20,top:-20,width:100,height:100,borderRadius:'50%',background:'rgba(255,255,255,0.08)'}}/>
+      <div style={{fontFamily:'var(--fh)',fontSize:17,fontWeight:800,color:'#fff',marginBottom:10}}>Mercado Pago</div>
+      <div style={{display:'flex',gap:8}}>
+        {[['Pagás este mes',esteMes],['Te queda en total',queda]].map(([l,v])=><div key={l} style={{flex:1,minWidth:0,background:'rgba(255,255,255,0.16)',borderRadius:12,padding:'7px 10px',containerType:'inline-size'}}>
+          <div style={{fontSize:11,fontWeight:600,color:'rgba(255,255,255,0.92)'}}>{l}</div>
+          <div style={{fontFamily:'var(--fh)',fontSize:`min(22px, calc(100cqw / ${fmt(v).length}))`,fontWeight:800,color:'#fff',whiteSpace:'nowrap'}}>{fmt(v)}</div>
+        </div>)}
+      </div>
+    </div>
+    <div style={{display:'flex',gap:6,marginTop:8}}>
+      <button onClick={()=>setCarga(carga==='compra'?null:'compra')} style={bTipo(carga==='compra')}>🛒 Compra en cuotas</button>
+      <button onClick={()=>setCarga(carga==='prestamo'?null:'prestamo')} style={bTipo(carga==='prestamo')}>💵 Préstamo</button>
+    </div>
+    {carga&&<CargaMP key={carga} tipo={carga} onCancelar={()=>setCarga(null)} onGuardar={m=>{onNuevaCuota(m);setCarga(null);}}/>}
+    {items.length>0&&<div style={{...S.card,marginTop:8,padding:'4px 12px'}}>
+      {items.map((c,i)=>{const pr=c.productos||[];const esP=c.mpTipo==='prestamo';const abierto=ver===c.id;
+        const nombre=pr.length?pr[0].nombre+(c.ml?' (Mercado Libre)':''):c.desc;
+        return<div key={c.id} style={{padding:'10px 0',borderTop:i?'0.5px solid var(--border)':'none'}}>
+          <div style={{display:'flex',alignItems:'center',gap:6}}>
+            <div style={{fontSize:14,fontWeight:700,color:'var(--text)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',minWidth:0}}>{nombre}</div>
+            {esP?chip('Préstamo','#fef3c7','#92400e'):chip('Compra','#dbeafe','#1e40af')}
+            <div style={{marginLeft:'auto',fontSize:14,fontWeight:800,color:'var(--text)',flexShrink:0}}>{fmt(c.montoTotal)}</div>
+          </div>
+          {pr.length>1&&<button onClick={()=>setVer(abierto?null:c.id)} style={{background:'none',border:'none',padding:'2px 0',fontSize:12,fontWeight:700,color:MP_COLOR,cursor:'pointer',fontFamily:'inherit'}}>{abierto?'Ocultar productos ▴':'y '+(pr.length-1)+' más ▾'}</button>}
+          {abierto&&<div style={{margin:'2px 0 4px',padding:'4px 10px',background:'var(--card2)',borderRadius:8}}>
+            {pr.map((p,j)=><div key={j} style={{display:'flex',justifyContent:'space-between',gap:8,fontSize:12,color:'var(--text)',padding:'2px 0'}}><span>• {p.nombre}</span>{p.monto?<span style={{color:'var(--t2)'}}>{fmt(p.monto)}</span>:null}</div>)}
+          </div>}
+          <div style={{fontSize:12,color:'var(--t2)',margin:'2px 0 6px'}}>{c.n} {c.n===1?'cuota':'cuotas'} de {fmt(c.montoCuota)}</div>
+          <div style={{height:6,borderRadius:3,background:'var(--card2)',overflow:'hidden'}}><div style={{height:'100%',width:Math.round(c.pag/c.n*100)+'%',background:MP_COLOR,borderRadius:3}}/></div>
+          <div style={{display:'flex',alignItems:'center',gap:6,marginTop:6}}>
+            <div style={{fontSize:12,fontWeight:600,color:'var(--text)',flex:1,minWidth:0}}>Cuota {c.actual} de {c.n} · faltan {fmt(c.falta)}</div>
+            <button onClick={()=>onPagarCuota(c)} style={{...S.btn,fontSize:11,padding:'5px 9px',color:'var(--primary)',borderColor:'var(--pborder)',flexShrink:0}}>Pagar</button>
+            <button onClick={()=>onSaldarCuota(c.id)} style={{...S.btn,fontSize:11,padding:'5px 9px',color:'#16a34a',borderColor:'var(--sborder)',flexShrink:0}}>Saldar</button>
+            <button onClick={()=>onEliminarCuota(c.id)} style={{...S.btn,fontSize:13,padding:'5px 7px',color:'#dc2626',flexShrink:0}}>🗑</button>
+          </div>
+        </div>;})}
+    </div>}
+  </div>;
+}
+
+function Tarjetas({tarjetas,movs,onAgregar,onEditar,onEliminar,onSaldarCuota,onEliminarCuota,onPagarCuota,onNuevaCuota}){
   const mes=mk(hoy());const[exp,setExp]=useState(null);
   const deuda=useMemo(()=>movs.filter(m=>m.tipo==='cuota'&&!m.saldada).reduce((a,m)=>{const r=(m.venc||[]).filter(v=>dh(v)>=0).length;return a+r*m.montoCuota;},0),[movs]);
   const pendXT=useMemo(()=>{const r={};movs.filter(m=>m.tipo==='cuota'&&!m.saldada).forEach(m=>{const rest=(m.venc||[]).filter(v=>dh(v)>=0).length;if(rest>0){(r[m.tarjetaId]=r[m.tarjetaId]||[]).push({...m,rest,restMonto:rest*m.montoCuota});}});return r;},[movs]);
-  const orphan=useMemo(()=>{const ids=new Set(tarjetas.map(t=>t.id));return movs.filter(m=>m.tipo==='cuota'&&!m.saldada&&!ids.has(m.tarjetaId)).map(m=>{const rest=(m.venc||[]).filter(v=>dh(v)>=0).length;return{...m,rest,restMonto:rest*m.montoCuota};}).filter(m=>m.rest>0);},[movs,tarjetas]);
+  const orphan=useMemo(()=>{const ids=new Set(tarjetas.map(t=>t.id));return movs.filter(m=>m.tipo==='cuota'&&!m.saldada&&!ids.has(m.tarjetaId)&&m.tarjetaId!==MP_ID).map(m=>{const rest=(m.venc||[]).filter(v=>dh(v)>=0).length;return{...m,rest,restMonto:rest*m.montoCuota};}).filter(m=>m.rest>0);},[movs,tarjetas]);
   const cxT=useMemo(()=>{const r={};movs.filter(m=>m.tipo==='cuota'&&!m.saldada).forEach(m=>{if(!r[m.tarjetaId])r[m.tarjetaId]=[];const i=(m.venc||[]).findIndex(v=>mk(v)===mes);if(i>=0)r[m.tarjetaId].push({...m,ca:i+1});});return r;},[movs,mes]);
   return<div style={S.scr}>
     <div style={{padding:'14px 16px 12px',background:'var(--card)',borderBottom:'0.5px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center'}}>
@@ -1768,6 +1895,7 @@ function Tarjetas({tarjetas,movs,onAgregar,onEditar,onEliminar,onSaldarCuota,onE
       <button onClick={onAgregar} style={{...S.btn,background:'var(--primary)',color:'#fff',border:'none',fontWeight:700}}>+ Agregar</button>
     </div>
     <div style={{padding:'14px 14px 0'}}>
+      {onNuevaCuota&&<SeccionMP movs={movs} onNuevaCuota={onNuevaCuota} onPagarCuota={onPagarCuota} onSaldarCuota={onSaldarCuota} onEliminarCuota={onEliminarCuota}/>}
       {deuda>0&&<div style={{...S.card,background:'#fef2f2',border:'0.5px solid #fecaca',marginBottom:14,textAlign:'center'}}>
         <div style={{fontSize:11,color:'#991b1b',marginBottom:4}}>Deuda total en cuotas restantes</div>
         <div style={{fontFamily:'var(--fh)',fontSize:26,fontWeight:800,color:'#dc2626'}}>{fmt(deuda)}</div>
@@ -1781,7 +1909,7 @@ function Tarjetas({tarjetas,movs,onAgregar,onEditar,onEliminar,onSaldarCuota,onE
           <button onClick={()=>onEliminarCuota(c.id)} style={{...S.btn,fontSize:14,padding:'6px 8px',color:'#dc2626',flexShrink:0}}>🗑</button>
         </div>)}
       </div>}
-      {tarjetas.length===0&&<div style={{textAlign:'center',padding:'50px 0',color:'var(--t3)'}}><div style={{fontSize:44,marginBottom:10}}>💳</div><div style={{fontSize:15,fontWeight:500,color:'var(--t2)',marginBottom:6}}>Sin tarjetas</div><div style={{fontSize:13}}>Tocá + Agregar para empezar</div></div>}
+      {tarjetas.length===0&&<div style={{textAlign:'center',padding:'18px 0',color:'var(--t3)'}}><div style={{fontSize:30,marginBottom:6}}>💳</div><div style={{fontSize:15,fontWeight:500,color:'var(--t2)',marginBottom:6}}>Sin tarjetas</div><div style={{fontSize:13}}>Tocá + Agregar para empezar</div></div>}
       {tarjetas.map(t=>{const ct=cxT[t.id]||[];const pt=pendXT[t.id]||[];const tm=ct.reduce((a,c)=>a+c.montoCuota,0);const isE=exp===t.id;
         return<div key={t.id} style={{marginBottom:14}}>
           <div style={{background:t.color||'#1e3a5f',borderRadius:16,padding:'18px 20px 16px',marginBottom:4,position:'relative',overflow:'hidden'}}>
@@ -2574,7 +2702,7 @@ function App(){
     case'dashboard':return<Dashboard diseno={diseno} movs={movs} setMovs={setMovs} fijos={fijos} pagos={pagos} tarjetas={tarj} onNuevo={t=>abrirMov(typeof t==='string'?t:null)} onVoz={iniciarVoz} onVerTarjetas={()=>setPant('tarjetas')} onVerConfig={()=>setPant('config')} onVerIngresos={()=>setPant('ingresos')} onVerEgresos={()=>setPant('egresos')} onVerArqueo={()=>setPant('arqueo')} onVerFijos={()=>setPant('fijos')}/>;
     case'ingresos':return<DetalleIngresos movs={movs} onNuevo={t=>abrirMov(t)} onEditar={abrirEditMov} onEliminar={delMov} onVolver={()=>setPant('dashboard')}/>;
     case'egresos':return<DetalleEgresos movs={movs} tarjetas={tarj} onNuevo={t=>abrirMov(t)} onEditar={abrirEditMov} onEliminar={delMov} onVolver={()=>setPant('dashboard')}/>;
-    case'tarjetas':return<Tarjetas tarjetas={tarj} movs={movs} onAgregar={()=>{setETarj(null);setMTarj(true);}} onEditar={t=>{setETarj(t);setMTarj(true);}} onEliminar={delTarj} onSaldarCuota={id=>{if(window.confirm('¿Marcar esta cuota como saldada? Va a desaparecer de la deuda.'))setMovs(p=>p.map(m=>m.id===id?{...m,saldada:true}:m));}} onPagarCuota={c=>{if(!window.confirm('¿Confirmás el pago de una cuota de "'+(c.desc||'Cuota')+'" ('+fmt(c.montoCuota)+')? Se registra como gasto.'))return;setMovs(p=>[...p,{id:uid2(),tipo:'gasto',desc:(c.desc||'Cuota')+' (cuota)',monto:c.montoCuota,fecha:hoy(),cat:'Tarjeta',ent:c.ent||'personal',cuotaId:c.id}]);}} onEliminarCuota={delMov}/>;
+    case'tarjetas':return<Tarjetas tarjetas={tarj} movs={movs} onAgregar={()=>{setETarj(null);setMTarj(true);}} onEditar={t=>{setETarj(t);setMTarj(true);}} onEliminar={delTarj} onSaldarCuota={id=>{if(window.confirm('¿Marcar esta cuota como saldada? Va a desaparecer de la deuda.'))setMovs(p=>p.map(m=>m.id===id?{...m,saldada:true}:m));}} onPagarCuota={c=>{if(!window.confirm('¿Confirmás el pago de una cuota de "'+(c.desc||'Cuota')+'" ('+fmt(c.montoCuota)+')? Se registra como gasto.'))return;setMovs(p=>[...p,{id:uid2(),tipo:'gasto',desc:(c.desc||'Cuota')+' (cuota)',monto:c.montoCuota,fecha:hoy(),cat:catCuota(c),ent:c.ent||'personal',cuotaId:c.id}]);}} onEliminarCuota={delMov} onNuevaCuota={m=>setMovs(p=>[...p,m])}/>;
     case'fijos':return<GastosFijos fijos={fijos} movs={movs} setMovs={setMovs} onAgregar={()=>{setEFijo(null);setMFijo(true);}} onEditar={f=>{setEFijo(f);setMFijo(true);}} onEliminar={delFijo} mostrarDeshacer={mostrarDeshacer} comidaPrecarga={comidaPrecarga} setComidaPrecarga={setComidaPrecarga}/>;
     case'mas':return<Dashboard diseno="mas" movs={movs} setMovs={setMovs} fijos={fijos} pagos={pagos} tarjetas={tarj} onNuevo={t=>abrirMov(typeof t==='string'?t:null)} onVoz={iniciarVoz}/>;
     case'arqueo':return<Arqueo movs={movs} pagos={pagos} onVolver={()=>setPant('dashboard')}/>;
